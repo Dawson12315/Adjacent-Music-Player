@@ -4,7 +4,7 @@ from typing import Dict, List
 from app.models.app_setting import AppSetting
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
-from app.models.track_genre import TrackGenre
+from app.models.track_genre import GENRES_SET_BY_ADMIN, TrackGenre
 from app.services.lastfm import (
     get_album_top_tags,
     get_artist_top_tags,
@@ -32,6 +32,20 @@ def enrich_track_lastfm_tags(db, track_id: int) -> Dict:
         return {
             "success": False,
             "reason": "track_not_found",
+            "track_id": track_id,
+            "added_genres": [],
+        }
+
+    if track.genres_set_by == GENRES_SET_BY_ADMIN:
+        # Someone chose these genres by hand: Last.fm is not asked and adds
+        # nothing beside them. The track counts as done so no run asks again;
+        # the similar-track and similar-artist lookups do not depend on this.
+        track.lastfm_tags_enriched = True
+        track.lastfm_checked_at = datetime.utcnow()
+        db.commit()
+        return {
+            "success": False,
+            "reason": "genres_set_by_hand",
             "track_id": track_id,
             "added_genres": [],
         }

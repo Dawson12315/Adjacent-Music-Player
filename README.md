@@ -375,6 +375,9 @@ controls on both; CarPlay on iOS and Android Auto on Android.
   track's title or artwork in Adjacent changes Adjacent's database, not the tags
   in your files — so nothing you do here can damage a library you spent years
   tagging.
+- **Genres you set by hand stay set.** Once a track's genres are edited in
+  Adjacent, the nightly Last.fm enrichment leaves them alone; it only fills in
+  tracks nobody has chosen genres for.
 - **Everything Adjacent creates** — database, uploaded artwork, transcode cache
   — lives in the one data directory you mount. See
   [Backing up](docs/backing-up.md) for what to copy and how.

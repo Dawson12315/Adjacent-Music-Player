@@ -67,6 +67,11 @@ class Track(Base):
     language_confidence = Column(Float, nullable=True)
     explicit_state = Column(String, nullable=True)  # explicit | clean
     flags_set_by = Column(String, nullable=True)  # detected | admin
+    # "admin" once someone has set this track's genres by hand (the track edit,
+    # whether a person or their own script made it). Last.fm enrichment then
+    # leaves the genres alone for good. Null: the genres are the file's and
+    # Last.fm's to keep up to date.
+    genres_set_by = Column(String(16), nullable=True)
     # When the server last listened for the flags, so the backlog is finite.
     flags_checked_at = Column(DateTime, nullable=True)
 

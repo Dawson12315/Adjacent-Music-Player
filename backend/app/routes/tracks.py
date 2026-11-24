@@ -32,7 +32,7 @@ from app.models.playlist_track import PlaylistTrack
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
 from app.models.track_cooccurrence import TrackCooccurrence
-from app.models.track_genre import TrackGenre
+from app.models.track_genre import GENRES_SET_BY_ADMIN, TrackGenre
 from app.models.track_lyrics import TrackLyrics
 from app.models.track_lastfm_similarity import TrackLastfmSimilarity
 from app.models.track_user_stats import TrackUserStats
@@ -2201,8 +2201,14 @@ def update_track(
                 TrackGenre(
                     track_id=track.id,
                     genre=genre_name,
+                    source=GENRES_SET_BY_ADMIN,
                 )
             )
+
+        # Set by hand: the nightly Last.fm job keeps out of these genres from
+        # now on. Unlabelled, the rows used to be picked up by its weight
+        # backfill, which added Last.fm's tags back beside the chosen ones.
+        track.genres_set_by = GENRES_SET_BY_ADMIN
 
     db.commit()
     invalidate_library_caches()

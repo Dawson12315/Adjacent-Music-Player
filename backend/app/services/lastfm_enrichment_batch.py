@@ -216,6 +216,8 @@ def tracks_needing_tag_weights(db, limit: int = WEIGHT_BACKFILL_PER_RUN) -> List
             Track.lastfm_tags_enriched.is_(True),
             Track.musicbrainz_recording_id.isnot(None),
             Track.id.in_(unlabelled),
+            # Genres set by hand are never asked about again.
+            Track.genres_set_by.is_(None),
         )
         .order_by(Track.id.asc())
         .limit(limit)
