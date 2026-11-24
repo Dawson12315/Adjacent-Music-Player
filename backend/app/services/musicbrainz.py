@@ -15,13 +15,26 @@ logger = logging.getLogger(__name__)
 ROOT_ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
 load_dotenv(ROOT_ENV_PATH)
 
-EMAIL = (os.getenv("MUSICBRAINZ_EMAIL") or "").strip()
+# Adjacent's own contact address, for services that ask who is calling.
+PROJECT_CONTACT = "adjacentmusic@yahoo.com"
+
+
+def operator_contact() -> str:
+    """The install's own MusicBrainz contact, if it gave a real one.
+
+    The deploy guides' `you@example.com` placeholder counts as none."""
+    value = (os.getenv("MUSICBRAINZ_EMAIL") or "").strip()
+    return "" if not value or "example.com" in value else value
+
+
+# MusicBrainz asks for a real contact in the User-Agent and throttles or
+# blocks the placeholder ones. An install can name its own with
+# MUSICBRAINZ_EMAIL; otherwise the project's address is sent, so lookups work
+# out of the box.
+EMAIL = operator_contact() or PROJECT_CONTACT
 
 MUSICBRAINZ_BASE_URL = "https://musicbrainz.org/ws/2"
-# MusicBrainz asks for a real contact in the User-Agent and throttles or
-# blocks the placeholder ones. Without an address the automatic backfill
-# stays off (see musicbrainz_backfill) and the manual lookup says why.
-USER_AGENT = f"Adjacent/1.0 ({EMAIL or 'no-contact-configured'})"
+USER_AGENT = f"Adjacent/1.0 ( {EMAIL} )"
 
 session = requests.Session()
 session.headers.update({
@@ -36,7 +49,7 @@ _last_request_at = 0.0
 
 
 def contact_configured() -> bool:
-    return bool(EMAIL) and "example.com" not in EMAIL
+    return bool(EMAIL) and "example.com" not in EMAIL  # always true while PROJECT_CONTACT is set
 
 
 def _respect_rate_limit() -> None:

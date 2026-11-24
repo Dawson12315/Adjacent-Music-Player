@@ -22,6 +22,8 @@ services:
     environment:
       - MUSIC_LIBRARY_PATH=/music
       - FRONTEND_ORIGIN=http://YOUR_TOWER_IP:5173
+      # Optional: your own contact for MusicBrainz lookups. Left as the
+      # placeholder, Adjacent's project address is sent instead.
       - MUSICBRAINZ_EMAIL=you@example.com
       - AUTH_SECRET_KEY=PASTE_YOUR_GENERATED_SECRET
       - AUTH_COOKIE_SECURE=false

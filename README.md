@@ -391,4 +391,4 @@ controls on both; CarPlay on iOS and Android Auto on Android.
 
 ## Author
 
-Dawson Hudson
+Dawson Hudson · adjacentmusic@yahoo.com
