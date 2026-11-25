@@ -58,7 +58,8 @@ Appearance, from the default blue to Halloween and Festive, carried on the
 account so every device matches. "Follow the seasons" is off until you turn
 it on; when it is, the look changes at local midnight as a window begins.
 
-**Last.fm scrobbling**, if you still keep score.
+**Your listening stays yours.** Plays are counted on your server for your own stats and
+recommendations. Nothing is scrobbled or reported to any outside service.
 
 ---
 
@@ -353,7 +354,7 @@ actually finished, not what is planned.
 **Server** — library scanning with MusicBrainz and ListenBrainz enrichment,
 adaptive HLS streaming, playlists, listening history and recommendations,
 radio stations with feedback, multi-user on Postgres with in-place migration,
-Last.fm scrobbling, device handoff, account-wide themes, Dockerised
+device handoff, account-wide themes, Dockerised
 deployment and CI/CD to GHCR.
 
 **Web** — full client: browse, search, queue, playlists, radio, themes,

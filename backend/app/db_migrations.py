@@ -256,48 +256,176 @@ def turn_playlists_newest_first():
         db.close()
 
 
-def carry_similarity_into_neutral_tables():
-    """Copy the similar-artist and similar-track rows Last.fm enrichment
-    gathered into the tables the map and the recommender now read
-    (models/music_similarity.py), once, marked with where they came from.
+# What Last.fm enrichment left in a database. Adjacent used Last.fm for
+# genres, similar artists, similar tracks and scrobbling until November 2026,
+# when it moved to MusicBrainz and ListenBrainz (services/music_data.py). This
+# is the one place that still knows these names: it has to, to remove them
+# from an install that is upgrading.
+RETIRED_TABLES = ("track_lastfm_similarity", "artist_lastfm_similarity", "artist_lastfm_checks")
+RETIRED_COLUMNS = {
+    "tracks": ("lastfm_tags_enriched", "lastfm_checked_at"),
+    "app_settings": (
+        "lastfm_enrichment_enabled",
+        "lastfm_enrichment_time",
+        "lastfm_api_key",
+        "lastfm_api_secret",
+        "lastfm_username",
+        "lastfm_session_key",
+    ),
+}
+RETIRED_SOURCE = "lastfm"
+RETIRED_JOB = "lastfm_enrichment"
 
-    Without this an upgrade would leave radio with no neighbours until the
-    first music-data run had finished. The copy only happens while the new
-    tables are empty; the music-data job then replaces these rows artist by
-    artist and track by track as ListenBrainz answers.
+
+def retire_previous_enrichment():
+    """Take Last.fm out of a database that still has it. Runs at every boot
+    and does nothing once it has run.
+
+    In order, so that radio never goes dark and nothing a person did is lost:
+
+    1. The similar-artist and similar-track rows are carried into the tables
+       the map reads now, marked with where they came from. The music-data job
+       replaces them as its own answers arrive and deletes what is left once
+       it has finished a run (`music_data.remove_retired_rows`).
+    2. Genre rows from before sources were recorded are labelled, one track at
+       a time, while the flag that tells them apart still exists: a row that
+       is the file's own tag (or a piece of it) is the file's; on a track
+       enrichment wrote to, the rest is Last.fm's, and is marked for the same
+       deletion; on a track it never wrote to, the rest can only be a
+       person's edit, which is marked as one and kept for good.
+    3. The old tables, the old columns and the stored key and session are
+       dropped.
     """
-    tables = set(inspect(engine).get_table_names())
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if "tracks" not in tables:
+        return
+    old_tables = [name for name in RETIRED_TABLES if name in tables]
+    old_columns = []
+    for table, columns in RETIRED_COLUMNS.items():
+        if table in tables:
+            present = {column["name"] for column in inspector.get_columns(table)}
+            old_columns += [(table, column) for column in columns if column in present]
+
+    if old_tables or old_columns:
+        try:
+            _carry_similarity_rows(tables)
+            if ("tracks", "lastfm_tags_enriched") in old_columns:
+                _label_genre_rows()
+            with engine.begin() as connection:
+                for table in old_tables:
+                    connection.execute(text(f"DROP TABLE {table}"))
+                for table, column in old_columns:
+                    connection.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
+                if "job_locks" in tables:
+                    connection.execute(text("DELETE FROM job_locks WHERE job_name = :name"), {"name": RETIRED_JOB})
+            logger.info("Last.fm retired: %s tables and %s columns dropped", len(old_tables), len(old_columns))
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not finish retiring Last.fm; will try again at the next boot", exc_info=True)
+            return
+
+    # With the music-data job switched off nothing will replace the carried
+    # rows, so they are not kept waiting for it.
+    try:
+        from app.db import SessionLocal
+        from app.services import music_data
+
+        enabled, _at = music_data.music_data_settings()
+        if not enabled:
+            db = SessionLocal()
+            try:
+                music_data.remove_retired_rows(db)
+            finally:
+                db.close()
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not remove the carried-over rows", exc_info=True)
+
+
+def _carry_similarity_rows(tables: set[str]) -> None:
     if not {"artist_similarity", "track_similarity"} <= tables:
         return
-    try:
-        with engine.begin() as connection:
-            if "artist_lastfm_similarity" in tables and not connection.execute(text("SELECT 1 FROM artist_similarity LIMIT 1")).first():
-                copied = connection.execute(
-                    text(
-                        "INSERT INTO artist_similarity (source_artist_key, source_artist_name, similar_artist_key, "
-                        "similar_artist_name, match_score, source_mbid, similar_mbid, source, updated_at) "
-                        "SELECT source_artist_key, MAX(source_artist_name), similar_artist_key, MAX(similar_artist_name), "
-                        "MAX(match_score), MAX(source_mbid), MAX(similar_mbid), 'lastfm', CURRENT_TIMESTAMP "
-                        "FROM artist_lastfm_similarity GROUP BY source_artist_key, similar_artist_key"
-                    )
-                ).rowcount
-                if copied:
-                    logger.info("Carried %s similar-artist rows into artist_similarity", copied)
-            if "track_lastfm_similarity" in tables and not connection.execute(text("SELECT 1 FROM track_similarity LIMIT 1")).first():
-                copied = connection.execute(
-                    text(
-                        "INSERT INTO track_similarity (source_track_id, similar_track_id, match_score, source, updated_at) "
-                        "SELECT source_track_id, similar_track_id, MAX(match_score), 'lastfm', CURRENT_TIMESTAMP "
-                        "FROM track_lastfm_similarity "
-                        "WHERE similar_track_id IS NOT NULL AND similar_track_id <> source_track_id "
-                        "AND source_track_id IN (SELECT id FROM tracks) AND similar_track_id IN (SELECT id FROM tracks) "
-                        "GROUP BY source_track_id, similar_track_id"
-                    )
-                ).rowcount
-                if copied:
-                    logger.info("Carried %s similar-track rows into track_similarity", copied)
-    except Exception:  # noqa: BLE001
-        logger.warning("Could not carry the similarity rows over; the music-data job will fill the tables", exc_info=True)
+    with engine.begin() as connection:
+        if "artist_lastfm_similarity" in tables and not connection.execute(text("SELECT 1 FROM artist_similarity LIMIT 1")).first():
+            copied = connection.execute(
+                text(
+                    "INSERT INTO artist_similarity (source_artist_key, source_artist_name, similar_artist_key, "
+                    "similar_artist_name, match_score, source_mbid, similar_mbid, source, updated_at) "
+                    "SELECT source_artist_key, MAX(source_artist_name), similar_artist_key, MAX(similar_artist_name), "
+                    "MAX(match_score), MAX(source_mbid), MAX(similar_mbid), :source, CURRENT_TIMESTAMP "
+                    "FROM artist_lastfm_similarity GROUP BY source_artist_key, similar_artist_key"
+                ),
+                {"source": RETIRED_SOURCE},
+            ).rowcount
+            if copied:
+                logger.info("Carried %s similar-artist rows into artist_similarity", copied)
+        if "track_lastfm_similarity" in tables and not connection.execute(text("SELECT 1 FROM track_similarity LIMIT 1")).first():
+            copied = connection.execute(
+                text(
+                    "INSERT INTO track_similarity (source_track_id, similar_track_id, match_score, source, updated_at) "
+                    "SELECT source_track_id, similar_track_id, MAX(match_score), :source, CURRENT_TIMESTAMP "
+                    "FROM track_lastfm_similarity "
+                    "WHERE similar_track_id IS NOT NULL AND similar_track_id <> source_track_id "
+                    "AND source_track_id IN (SELECT id FROM tracks) AND similar_track_id IN (SELECT id FROM tracks) "
+                    "GROUP BY source_track_id, similar_track_id"
+                ),
+                {"source": RETIRED_SOURCE},
+            ).rowcount
+            if copied:
+                logger.info("Carried %s similar-track rows into track_similarity", copied)
+
+
+def _label_genre_rows() -> None:
+    """Give every genre row from before sources were recorded a source."""
+    from app.models.track_genre import GENRES_SET_BY_ADMIN
+    from app.services.music_data import from_the_file
+
+    labels: dict[str, list[int]] = {"file": [], RETIRED_SOURCE: [], GENRES_SET_BY_ADMIN: []}
+    edited_tracks: list[int] = []
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                "SELECT g.id, g.track_id, g.genre, t.raw_genre, t.genres_set_by, t.lastfm_tags_enriched "
+                "FROM track_genres g JOIN tracks t ON t.id = g.track_id "
+                "WHERE g.source IS NULL OR g.source = 'legacy' ORDER BY g.track_id"
+            )
+        ).fetchall()
+    by_track: dict[int, list] = {}
+    for row in rows:
+        by_track.setdefault(row[1], []).append(row)
+    for track_id, track_rows in by_track.items():
+        raw_genre, set_by, enriched = track_rows[0][3], track_rows[0][4], bool(track_rows[0][5])
+        unexplained = [row for row in track_rows if not from_the_file(row[2], raw_genre)]
+        if set_by == GENRES_SET_BY_ADMIN or (unexplained and not enriched):
+            labels[GENRES_SET_BY_ADMIN] += [row[0] for row in track_rows]
+            if set_by != GENRES_SET_BY_ADMIN:
+                edited_tracks.append(track_id)
+            continue
+        for row in track_rows:
+            labels["file" if from_the_file(row[2], raw_genre) else RETIRED_SOURCE].append(row[0])
+
+    def in_chunks(ids: list[int], size: int = 500):
+        for start in range(0, len(ids), size):
+            yield ids[start : start + size]
+
+    with engine.begin() as connection:
+        for source, ids in labels.items():
+            for chunk in in_chunks(ids):
+                marks = ", ".join(f":id{i}" for i in range(len(chunk)))
+                connection.execute(
+                    text(f"UPDATE track_genres SET source = :source WHERE id IN ({marks})"),
+                    {"source": source, **{f"id{i}": value for i, value in enumerate(chunk)}},
+                )
+        for chunk in in_chunks(edited_tracks):
+            marks = ", ".join(f":id{i}" for i in range(len(chunk)))
+            connection.execute(
+                text(f"UPDATE tracks SET genres_set_by = :who WHERE id IN ({marks})"),
+                {"who": GENRES_SET_BY_ADMIN, **{f"id{i}": value for i, value in enumerate(chunk)}},
+            )
+    if rows:
+        logger.info(
+            "Genre rows labelled: %s the file's, %s to be replaced, %s set by hand on %s tracks",
+            len(labels["file"]), len(labels[RETIRED_SOURCE]), len(labels[GENRES_SET_BY_ADMIN]), len(edited_tracks),
+        )
 
 
 def sync_model_indexes():
@@ -422,11 +550,6 @@ def run_simple_migrations():
 
         if "musicbrainz_recording_id" not in track_column_names:
             connection.execute(text("ALTER TABLE tracks ADD COLUMN musicbrainz_recording_id TEXT"))
-
-        if "lastfm_tags_enriched" not in track_column_names:
-            connection.execute(
-                text("ALTER TABLE tracks ADD COLUMN lastfm_tags_enriched BOOLEAN NOT NULL DEFAULT 0")
-            )
 
         if "duration_seconds" not in track_column_names:
             connection.execute(text("ALTER TABLE tracks ADD COLUMN duration_seconds REAL"))
@@ -569,26 +692,6 @@ def run_simple_migrations():
             text("PRAGMA table_info(app_settings)")
         ).fetchall()
         app_settings_column_names = {column[1] for column in app_settings_columns}
-
-        if "lastfm_api_key" not in app_settings_column_names:
-            connection.execute(text("ALTER TABLE app_settings ADD COLUMN lastfm_api_key TEXT"))
-
-        if "lastfm_api_secret" not in app_settings_column_names:
-            connection.execute(text("ALTER TABLE app_settings ADD COLUMN lastfm_api_secret TEXT"))
-
-        if "lastfm_username" not in app_settings_column_names:
-            connection.execute(text("ALTER TABLE app_settings ADD COLUMN lastfm_username TEXT"))
-
-        if "lastfm_session_key" not in app_settings_column_names:
-            connection.execute(text("ALTER TABLE app_settings ADD COLUMN lastfm_session_key TEXT"))
-
-        if "lastfm_enrichment_enabled" not in app_settings_column_names:
-            connection.execute(
-                text("ALTER TABLE app_settings ADD COLUMN lastfm_enrichment_enabled BOOLEAN NOT NULL DEFAULT 0")
-            )
-
-        if "lastfm_enrichment_time" not in app_settings_column_names:
-            connection.execute(text("ALTER TABLE app_settings ADD COLUMN lastfm_enrichment_time TEXT"))
 
         connection.execute(
             text(
@@ -802,106 +905,6 @@ def run_simple_migrations():
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS uq_playback_sessions_user_id
                 ON playback_sessions(user_id)
-                """
-            )
-        )
-
-        if "artist_lastfm_similarity" not in existing_table_names:
-            connection.execute(
-                text(
-                    """
-                    CREATE TABLE artist_lastfm_similarity (
-                        id INTEGER PRIMARY KEY,
-                        source_artist_name TEXT NOT NULL,
-                        source_artist_key TEXT NOT NULL,
-                        similar_artist_name TEXT NOT NULL,
-                        similar_artist_key TEXT NOT NULL,
-                        match_score REAL,
-                        source_mbid TEXT,
-                        similar_mbid TEXT,
-                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                        CONSTRAINT uq_artist_similarity_pair UNIQUE (source_artist_key, similar_artist_key)
-                    )
-                    """
-                )
-            )
-
-        connection.execute(
-            text(
-                """
-                CREATE INDEX IF NOT EXISTS ix_artist_similarity_source_key
-                ON artist_lastfm_similarity(source_artist_key)
-                """
-            )
-        )
-
-        connection.execute(
-            text(
-                """
-                CREATE INDEX IF NOT EXISTS ix_artist_similarity_similar_key
-                ON artist_lastfm_similarity(similar_artist_key)
-                """
-            )
-        )
-
-        if "track_lastfm_similarity" not in existing_table_names:
-            connection.execute(
-                text(
-                    """
-                    CREATE TABLE track_lastfm_similarity (
-                        id INTEGER PRIMARY KEY,
-                        source_track_id INTEGER NOT NULL,
-                        similar_track_id INTEGER,
-                        source_track_name TEXT NOT NULL,
-                        source_artist_name TEXT NOT NULL,
-                        similar_track_name TEXT NOT NULL,
-                        similar_artist_name TEXT NOT NULL,
-                        source_track_key TEXT NOT NULL,
-                        similar_track_key TEXT NOT NULL,
-                        match_score REAL,
-                        source_mbid TEXT,
-                        similar_mbid TEXT,
-                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                        FOREIGN KEY(source_track_id) REFERENCES tracks(id) ON DELETE CASCADE,
-                        FOREIGN KEY(similar_track_id) REFERENCES tracks(id) ON DELETE SET NULL,
-                        CONSTRAINT uq_track_similarity_pair UNIQUE (source_track_id, similar_track_key)
-                    )
-                    """
-                )
-            )
-
-        connection.execute(
-            text(
-                """
-                CREATE INDEX IF NOT EXISTS ix_track_similarity_source_track_id
-                ON track_lastfm_similarity(source_track_id)
-                """
-            )
-        )
-
-        connection.execute(
-            text(
-                """
-                CREATE INDEX IF NOT EXISTS ix_track_similarity_similar_track_id
-                ON track_lastfm_similarity(similar_track_id)
-                """
-            )
-        )
-
-        connection.execute(
-            text(
-                """
-                CREATE INDEX IF NOT EXISTS ix_track_similarity_source_key
-                ON track_lastfm_similarity(source_track_key)
-                """
-            )
-        )
-
-        connection.execute(
-            text(
-                """
-                CREATE INDEX IF NOT EXISTS ix_track_similarity_similar_key
-                ON track_lastfm_similarity(similar_track_key)
                 """
             )
         )

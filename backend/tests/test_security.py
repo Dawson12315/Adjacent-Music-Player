@@ -319,10 +319,11 @@ def test_setup_status_reports_token_requirement(client):
 # --------------------------------------------------------------------------
 
 
-def test_lastfm_calls_use_https():
-    from app.services.lastfm import LASTFM_BASE_URL
+def test_music_data_calls_use_https():
+    from app.services import listenbrainz
 
-    assert LASTFM_BASE_URL.startswith("https://")
+    assert listenbrainz.API_BASE_URL.startswith("https://")
+    assert listenbrainz.LABS_BASE_URL.startswith("https://")
 
 
 def test_cache_budget_helpers_exist_and_are_sane():

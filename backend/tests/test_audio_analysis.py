@@ -490,8 +490,6 @@ def test_status_flags_and_filters_over_the_api(admin, db_session_factory):
 
     settings = admin.get("/api/settings").json()
     assert settings["audio_analysis_enabled"] is True and settings["audio_analysis_time"] == "03:30"
-    settings.pop("lastfm_api_secret_set", None)
-    settings.pop("lastfm_session_key_set", None)
     off = admin.put("/api/settings", json={**settings, "audio_analysis_enabled": False, "audio_analysis_time": "04:15"}).json()
     assert off["audio_analysis_enabled"] is False and off["audio_analysis_time"] == "04:15"
     assert admin.post("/api/audio/analyse").status_code == 409

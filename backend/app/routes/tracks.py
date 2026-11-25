@@ -23,7 +23,6 @@ from app.config import settings
 from app.db import get_db
 from app.dependencies.auth import get_current_user, require_admin
 from app.models.album_artwork import AlbumArtwork
-from app.models.app_setting import AppSetting
 from app.models.artist_artwork import ArtistArtwork
 from app.models.listening_event import ListeningEvent
 from app.models.playback_queue_item import PlaybackQueueItem
@@ -34,14 +33,12 @@ from app.models.track_artist import TrackArtist
 from app.models.track_cooccurrence import TrackCooccurrence
 from app.models.track_genre import GENRES_SET_BY_ADMIN, TrackGenre
 from app.models.track_lyrics import TrackLyrics
-from app.models.track_lastfm_similarity import TrackLastfmSimilarity
 from app.models.music_similarity import TrackSimilarity
 from app.models.track_user_stats import TrackUserStats
 from app.models.user import User
 from app.schemas.track import TrackResponse
 from app.schemas.track_edit import TrackUpdate
 from app.services.auth import get_user_by_id
-from app.services.lastfm import scrobble_track, update_now_playing
 from app.services.stream_cache_maintenance import clear_stream_caches
 from app.services.track_responses import (
     album_artwork_keys,
@@ -1136,23 +1133,6 @@ def prepare_hls_variants_in_background(track_id: int, file_path_text: str):
                 )
 
 
-# Last.fm being unreachable is not the client's mistake. A 400 here made the
-# phone's outbox drop the scrobble for good; a 502 keeps it for the retry.
-_LASTFM_UPSTREAM_ERRORS = {"request_failed", "invalid_json"}
-
-
-def raise_lastfm_failure(result: dict, fallback: str):
-    error = result.get("error") or fallback
-
-    if error in _LASTFM_UPSTREAM_ERRORS:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Last.fm did not answer. The scrobble will be retried.",
-        )
-
-    raise HTTPException(status_code=400, detail=error)
-
-
 def replace_primary_artist_credit(db: Session, track: Track, new_artist: str | None) -> None:
     """Point the track's primary credit at `new_artist`, keeping the rest."""
     from app.models.track_artist import TrackArtist
@@ -1978,90 +1958,6 @@ def fetch_musicbrainz_recording_id(
     return build_track_response(track, db)
 
 
-@router.post("/tracks/{track_id}/lastfm/now-playing", tags=["tracks"])
-def update_track_now_playing_on_lastfm(
-    track_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
-):
-    settings_row = db.query(AppSetting).first()
-
-    if not settings_row:
-        raise HTTPException(status_code=400, detail="App settings not found")
-
-    if (
-        not settings_row.lastfm_api_key
-        or not settings_row.lastfm_api_secret
-        or not settings_row.lastfm_session_key
-    ):
-        raise HTTPException(status_code=400, detail="Missing Last.fm credentials or session")
-
-    track = db.query(Track).filter(Track.id == track_id).first()
-
-    if not track:
-        raise HTTPException(status_code=404, detail="Track not found")
-
-    if not track.title or not track.artist:
-        raise HTTPException(status_code=400, detail="Track is missing title or artist")
-
-    result = update_now_playing(
-        api_key=settings_row.lastfm_api_key,
-        api_secret=settings_row.lastfm_api_secret,
-        session_key=settings_row.lastfm_session_key,
-        track_name=track.title,
-        artist_name=track.artist,
-        album_name=track.album,
-        mbid=track.musicbrainz_recording_id,
-    )
-
-    if not result["success"]:
-        raise_lastfm_failure(result, "Last.fm now playing failed")
-
-    return result
-
-
-@router.post("/tracks/{track_id}/lastfm/scrobble", tags=["tracks"])
-def scrobble_track_to_lastfm(
-    track_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
-):
-    settings_row = db.query(AppSetting).first()
-
-    if not settings_row:
-        raise HTTPException(status_code=400, detail="App settings not found")
-
-    if (
-        not settings_row.lastfm_api_key
-        or not settings_row.lastfm_api_secret
-        or not settings_row.lastfm_session_key
-    ):
-        raise HTTPException(status_code=400, detail="Missing Last.fm credentials or session")
-
-    track = db.query(Track).filter(Track.id == track_id).first()
-
-    if not track:
-        raise HTTPException(status_code=404, detail="Track not found")
-
-    if not track.title or not track.artist:
-        raise HTTPException(status_code=400, detail="Track is missing title or artist")
-
-    result = scrobble_track(
-        api_key=settings_row.lastfm_api_key,
-        api_secret=settings_row.lastfm_api_secret,
-        session_key=settings_row.lastfm_session_key,
-        track_name=track.title,
-        artist_name=track.artist,
-        album_name=track.album,
-        mbid=track.musicbrainz_recording_id,
-    )
-
-    if not result["success"]:
-        raise_lastfm_failure(result, "Last.fm scrobble failed")
-
-    return result
-
-
 @router.delete("/tracks/purge", tags=["tracks"])
 def purge_tracks(
     db: Session = Depends(get_db),
@@ -2089,7 +1985,6 @@ def purge_tracks(
     )
 
     db.query(TrackSimilarity).delete()
-    db.query(TrackLastfmSimilarity).delete()
     db.query(TrackCooccurrence).delete()
     db.query(TrackUserStats).delete()
     db.query(ListeningEvent).delete()
@@ -2207,9 +2102,8 @@ def update_track(
                 )
             )
 
-        # Set by hand: the nightly Last.fm job keeps out of these genres from
-        # now on. Unlabelled, the rows used to be picked up by its weight
-        # backfill, which added Last.fm's tags back beside the chosen ones.
+        # Set by hand: the nightly music-data job keeps out of these genres
+        # from now on.
         track.genres_set_by = GENRES_SET_BY_ADMIN
 
     db.commit()

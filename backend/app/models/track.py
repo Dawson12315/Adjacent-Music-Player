@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Float, Index, Integer, String, func
+from sqlalchemy import BigInteger, Column, DateTime, Float, Index, Integer, String, func
 from sqlalchemy.orm import relationship
 
 from app.db import Base
@@ -18,7 +18,6 @@ class Track(Base):
     raw_album = Column(String, nullable=True)
     raw_genre = Column(String, nullable=True)
     musicbrainz_recording_id = Column(String, nullable=True, index=True)
-    lastfm_tags_enriched = Column(Boolean, nullable=False, default=False)
     duration_seconds = Column(Float, nullable=True)
 
     # Set by cleanup the first time the file cannot be found, cleared the
@@ -27,11 +26,10 @@ class Track(Base):
     # costs nothing.
     missing_since = Column(DateTime, nullable=True)
 
-    # When the MusicBrainz and Last.fm lookups last ran for this track, matched
-    # or not. Without these an unmatchable track was retried on every pass —
-    # the backfill hammered the same fifty tracks for the life of the process.
+    # When the MusicBrainz lookup last ran for this track, matched or not.
+    # Without it an unmatchable track was retried on every pass — the
+    # backfill hammered the same fifty tracks for the life of the process.
     musicbrainz_checked_at = Column(DateTime, nullable=True)
-    lastfm_checked_at = Column(DateTime, nullable=True)
     # The nightly music-data job (services/music_data.py): when the track's
     # genres were last asked for, when its similar tracks were, and how many
     # plays the catalogue has counted for its recording (null: not asked, or
@@ -76,9 +74,9 @@ class Track(Base):
     explicit_state = Column(String, nullable=True)  # explicit | clean
     flags_set_by = Column(String, nullable=True)  # detected | admin
     # "admin" once someone has set this track's genres by hand (the track edit,
-    # whether a person or their own script made it). Last.fm enrichment then
+    # whether a person or their own script made it). The music-data job then
     # leaves the genres alone for good. Null: the genres are the file's and
-    # Last.fm's to keep up to date.
+    # the catalogue's to keep up to date.
     genres_set_by = Column(String(16), nullable=True)
     # When the server last listened for the flags, so the backlog is finite.
     flags_checked_at = Column(DateTime, nullable=True)

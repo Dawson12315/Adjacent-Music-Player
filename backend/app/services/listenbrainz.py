@@ -45,8 +45,10 @@ SIMILARITY_ALGORITHM = "session_based_days_9000_session_300_contribution_5_thres
 # Recordings per metadata or popularity request (the service takes 1,000;
 # smaller requests answer faster and lose less to one failure).
 METADATA_BATCH = 500
-# Seed recordings per similar-recordings request. Results come back tagged
-# with their seed; a handful per request keeps each seed's list whole.
+# Seed recordings per similar-recordings request, at most. Results come back
+# tagged with their seed, but a neighbour two seeds share is given to only
+# one of them, so the caller only puts recordings that are unlikely to share
+# any into one request (music_data.mixed_batches).
 SIMILAR_RECORDINGS_BATCH = 5
 
 MIN_REQUEST_INTERVAL_SECONDS = 1.05

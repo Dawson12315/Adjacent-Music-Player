@@ -156,7 +156,6 @@ def build_track_response_from_maps(
         raw_album=track.raw_album,
         raw_genre=track.raw_genre,
         musicbrainz_recording_id=track.musicbrainz_recording_id,
-        lastfm_tags_enriched=track.lastfm_tags_enriched,
         duration_seconds=track.duration_seconds,
         track_number=track.track_number or None,
         disc_number=track.disc_number,

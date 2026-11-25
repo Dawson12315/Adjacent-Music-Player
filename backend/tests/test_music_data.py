@@ -87,32 +87,28 @@ def test_a_songs_own_genres_come_first_and_the_artists_only_when_thin():
     assert genres_from_tags({"recording": [_tag("rock", 0)], "release_group": [], "artist": []}) == []
 
 
-def test_fetched_genres_replace_lastfms_and_leave_the_files_and_hand_set_ones(client, db_session_factory, monkeypatch):
+def test_fetched_genres_replace_earlier_fetched_ones_and_leave_the_files_and_hand_set_ones(client, db_session_factory, monkeypatch):
+    from app.db_migrations import RETIRED_SOURCE
     from app.models.music_similarity import ArtistLookup
     from app.models.track import Track
     from app.models.track_artist import TrackArtist
     from app.models.track_genre import TrackGenre
     from app.services import music_data
 
-    plain = _make_track(db_session_factory, f"{PREFIX}plain.mp3", title="Plain", artist="MD Alpha", musicbrainz_recording_id="md-rec-1", raw_genre="Rock", genre="Rock", lastfm_tags_enriched=True)
+    plain = _make_track(db_session_factory, f"{PREFIX}plain.mp3", title="Plain", artist="MD Alpha", musicbrainz_recording_id="md-rec-1", raw_genre="Rock", genre="Rock")
     hand = _make_track(db_session_factory, f"{PREFIX}hand.mp3", title="Hand", artist="MD Alpha", musicbrainz_recording_id="md-rec-2", genres_set_by="admin")
-    old_edit = _make_track(db_session_factory, f"{PREFIX}old-edit.mp3", title="Old edit", artist="MD Alpha", musicbrainz_recording_id="md-rec-3")
     unknown = _make_track(db_session_factory, f"{PREFIX}unknown.mp3", title="Unknown", artist="MD Beta", musicbrainz_recording_id="md-rec-4")
-    split = _make_track(db_session_factory, f"{PREFIX}split.mp3", title="Split", artist="MD Alpha", musicbrainz_recording_id="md-rec-7", raw_genre="Rock & Roll")
     alias_a = _make_track(db_session_factory, f"{PREFIX}alias-a.mp3", title="Alias A", artist="MD Gamma", musicbrainz_recording_id="md-rec-5")
     alias_b = _make_track(db_session_factory, f"{PREFIX}alias-b.mp3", title="Alias B", artist="MD Gamma", musicbrainz_recording_id="md-rec-6")
     db = db_session_factory()
     db.add_all(
         [
-            TrackGenre(track_id=plain, genre="Rock"),  # from before sources were recorded: the file's
-            TrackGenre(track_id=plain, genre="Seen Live Era", source="lastfm", weight=40),
-            TrackGenre(track_id=plain, genre="Old Tag", source="legacy"),
+            TrackGenre(track_id=plain, genre="Rock", source="file"),
+            TrackGenre(track_id=plain, genre="Carried Over", source=RETIRED_SOURCE, weight=40),
+            TrackGenre(track_id=plain, genre="Last Time", source="musicbrainz", weight=70),
             TrackGenre(track_id=hand, genre="Country", source="admin"),
-            TrackGenre(track_id=old_edit, genre="Folk"),  # an edit from before edits were marked
-            TrackGenre(track_id=split, genre="Rock"),  # an older reading of the file's "Rock & Roll": pieces, not an edit
-            TrackGenre(track_id=split, genre="Roll"),
         ]
-        + [TrackArtist(track_id=track_id, artist_name=name, position=0) for track_id, name in ((plain, "MD Alpha"), (hand, "MD Alpha"), (old_edit, "MD Alpha"), (split, "MD Alpha"), (alias_a, "MD Gamma"), (alias_b, "MD Gamma"))]
+        + [TrackArtist(track_id=track_id, artist_name=name, position=0) for track_id, name in ((plain, "MD Alpha"), (hand, "MD Alpha"), (alias_a, "MD Gamma"), (alias_b, "MD Gamma"))]
     )
     db.commit()
     db.close()
@@ -121,8 +117,6 @@ def test_fetched_genres_replace_lastfms_and_leave_the_files_and_hand_set_ones(cl
     answers = {
         "md-rec-1": {"artists": [{"mbid": "md-art-alpha", "name": "MD Alpha"}], "tags": metal},
         "md-rec-2": {"artists": [{"mbid": "md-art-alpha", "name": "MD Alpha"}], "tags": metal},
-        "md-rec-3": {"artists": [{"mbid": "md-art-alpha", "name": "MD Alpha"}], "tags": metal},
-        "md-rec-7": {"artists": [{"mbid": "md-art-alpha", "name": "MD Alpha"}], "tags": metal},
         # md-rec-4: the catalogue does not know this recording
         "md-rec-5": {"artists": [{"mbid": "md-art-gamma", "name": "Gamma, the MD"}], "tags": {}},
         "md-rec-6": {"artists": [{"mbid": "md-art-gamma", "name": "Gamma, the MD"}], "tags": {}},
@@ -137,21 +131,16 @@ def test_fetched_genres_replace_lastfms_and_leave_the_files_and_hand_set_ones(cl
         db.close()
     assert summary["stopped"] is None and summary["tracks_given_genres"] >= 1
 
-    # Last.fm's and the unexplained row are gone; the file's stays, labelled.
+    # The carried-over row and last time's fetch are replaced; the file's stays.
     assert _genre_rows(db_session_factory, plain) == {"Rock": ("file", None), "Thrash Metal": ("musicbrainz", 100), "Heavy Metal": ("musicbrainz", 90)}
     # Hand-set: untouched.
     assert _genre_rows(db_session_factory, hand) == {"Country": ("admin", None)}
-    # Pieces of the file's own tag are the file's, not an edit: kept, and the fetched genres join them.
-    assert _genre_rows(db_session_factory, split) == {"Rock": ("file", None), "Roll": ("file", None), "Thrash Metal": ("musicbrainz", 100), "Heavy Metal": ("musicbrainz", 90)}
-    # An old edit on a track enrichment never wrote to: recognised and kept.
-    assert _genre_rows(db_session_factory, old_edit) == {"Folk": ("admin", None)}
 
     db = db_session_factory()
     try:
-        tracks = {t.id: t for t in db.query(Track).filter(Track.id.in_([plain, hand, old_edit, unknown]))}
+        tracks = {t.id: t for t in db.query(Track).filter(Track.id.in_([plain, hand, unknown]))}
         assert all(t.music_data_checked_at is not None for t in tracks.values())  # asked, known or not
         assert tracks[plain].listen_count == 5000 and tracks[unknown].listen_count is None
-        assert tracks[old_edit].genres_set_by == "admin"
         # A matching name identifies the artist at once; a differing name on
         # a one-artist track needs two tracks to agree.
         assert db.get(ArtistLookup, "md alpha").mbid == "md-art-alpha"
@@ -171,6 +160,36 @@ def test_fetched_genres_replace_lastfms_and_leave_the_files_and_hand_set_ones(cl
     assert not [m for m in asked if m.startswith("md-rec-")]
 
 
+def test_an_edit_marks_the_genres_as_set_by_hand(admin, db_session_factory):
+    from app.models.track import Track
+    from app.models.track_genre import TrackGenre
+
+    track_id = _make_track(db_session_factory, f"{PREFIX}edit.mp3", title="Edit", artist="Hand", album="Kept")
+    db = db_session_factory()
+    db.add(TrackGenre(track_id=track_id, genre="Pop", source="musicbrainz", weight=80))
+    db.commit()
+    db.close()
+
+    response = admin.patch(f"/api/tracks/{track_id}", json={"title": "Edit", "artist": "Hand", "album": "Kept", "genres": ["Rock", "Hard Rock"]})
+    assert response.status_code == 200, response.text
+    assert _genre_rows(db_session_factory, track_id) == {"Rock": ("admin", None), "Hard Rock": ("admin", None)}
+    db = db_session_factory()
+    try:
+        track = db.get(Track, track_id)
+        assert track.genres_set_by == "admin" and track.genre == "Rock"
+    finally:
+        db.close()
+
+    # An edit that leaves the genres out does not claim them.
+    other_id = _make_track(db_session_factory, f"{PREFIX}title-only.mp3", title="Old", artist="Hand")
+    assert admin.patch(f"/api/tracks/{other_id}", json={"title": "New", "artist": "Hand"}).status_code == 200
+    db = db_session_factory()
+    try:
+        assert db.get(Track, other_id).genres_set_by is None
+    finally:
+        db.close()
+
+
 # --------------------------------------------------------------- the artists
 
 
@@ -184,8 +203,8 @@ def test_an_artists_neighbours_replace_what_was_there_and_an_empty_answer_does_n
             ArtistLookup(artist_key="md one", artist_name="MD One", mbid="md-a-1"),
             ArtistLookup(artist_key="md two", artist_name="MD Two", mbid="md-a-2"),
             ArtistLookup(artist_key="md fresh", artist_name="MD Fresh", mbid="md-a-3", similar_checked_at=datetime.utcnow()),
-            ArtistSimilarity(source_artist_key="md one", source_artist_name="MD One", similar_artist_key="md stale", similar_artist_name="MD Stale", match_score=0.9, source="lastfm"),
-            ArtistSimilarity(source_artist_key="md two", source_artist_name="MD Two", similar_artist_key="md kept", similar_artist_name="MD Kept", match_score=0.8, source="lastfm"),
+            ArtistSimilarity(source_artist_key="md one", source_artist_name="MD One", similar_artist_key="md stale", similar_artist_name="MD Stale", match_score=0.9, source="carried"),
+            ArtistSimilarity(source_artist_key="md two", source_artist_name="MD Two", similar_artist_key="md kept", similar_artist_name="MD Kept", match_score=0.8, source="carried"),
         ]
     )
     db.commit()
@@ -209,7 +228,7 @@ def test_an_artists_neighbours_replace_what_was_there_and_an_empty_answer_does_n
         assert rows == {
             ("md one", "md near"): ("listenbrainz", 1.0),
             ("md one", "md far"): ("listenbrainz", 0.2),
-            ("md two", "md kept"): ("lastfm", 0.8),  # nothing came back: what was there stays
+            ("md two", "md kept"): ("carried", 0.8),  # nothing came back: what was there stays
         }
         assert lookups["md one"].similar_count == 2 and lookups["md two"].similar_count == 0
         assert lookups["md one"].similar_checked_at and lookups["md two"].similar_checked_at
@@ -255,6 +274,27 @@ def test_similar_tracks_are_matched_to_the_library_by_id_or_by_name(client, db_s
         assert summary["tracks_with_neighbours"] >= 1
     finally:
         db.close()
+
+
+def test_a_request_for_similar_tracks_never_mixes_one_family_or_one_artist():
+    from app.services.music_data import mixed_batches
+
+    pending = [
+        (1, "r1", "Rock", "A"), (2, "r2", "Hard Rock", "B"), (3, "r3", "Hip-Hop", "C"), (4, "r4", "Country", "D"),
+        (5, "r5", "Rock", "A"), (6, "r6", "Pop", "C"), (7, "r7", None, "E"), (8, "r8", None, "E"),
+    ]
+    batches = mixed_batches(pending, 5)
+    asked = [track_id for batch in batches for track_id, _mbid in batch]
+    assert sorted(asked) == [1, 2, 3, 4, 5, 6, 7, 8]  # every track is asked, once
+    family_of = {1: "rock", 2: "rock", 5: "rock", 3: "hip-hop", 4: "country", 6: "pop", 7: "e", 8: "e"}
+    artist_of = {1: "A", 5: "A", 2: "B", 3: "C", 6: "C", 4: "D", 7: "E", 8: "E"}
+    for batch in batches:
+        ids = [track_id for track_id, _mbid in batch]
+        assert len(ids) <= 5
+        assert len({family_of[i] for i in ids}) == len(ids)  # one per family
+        assert len({artist_of[i] for i in ids}) == len(ids)  # one per artist
+    assert asked.index(1) < asked.index(2) < asked.index(5)  # most-played first within a family
+    assert mixed_batches([], 5) == []
 
 
 # ------------------------------------------------------------ the client itself
@@ -392,34 +432,134 @@ def test_the_job_is_on_by_default_and_the_card_can_read_and_switch_it(admin, mon
     assert health["api_version"] >= 19 and "music-data" in health["capabilities"]
 
 
-def test_existing_similarity_rows_are_carried_into_the_neutral_tables_once(client, db_session_factory):
-    from app.db_migrations import carry_similarity_into_neutral_tables
-    from app.models.artist_lastfm_similarity import ArtistLastfmSimilarity
-    from app.models.music_similarity import ArtistSimilarity, TrackSimilarity
-    from app.models.track_lastfm_similarity import TrackLastfmSimilarity
+def _old_shape(connection):
+    """Give the database what an install from before the change has."""
+    from sqlalchemy import text
 
-    a = _make_track(db_session_factory, f"{PREFIX}carry-a.mp3", title="Carry A", artist="MD Carry")
-    b = _make_track(db_session_factory, f"{PREFIX}carry-b.mp3", title="Carry B", artist="MD Carry")
+    for statement in (
+        "ALTER TABLE tracks ADD COLUMN lastfm_tags_enriched BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE tracks ADD COLUMN lastfm_checked_at TIMESTAMP",
+        "ALTER TABLE app_settings ADD COLUMN lastfm_enrichment_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE app_settings ADD COLUMN lastfm_enrichment_time VARCHAR",
+        "ALTER TABLE app_settings ADD COLUMN lastfm_api_key VARCHAR",
+        "ALTER TABLE app_settings ADD COLUMN lastfm_api_secret VARCHAR",
+        "ALTER TABLE app_settings ADD COLUMN lastfm_username VARCHAR",
+        "ALTER TABLE app_settings ADD COLUMN lastfm_session_key VARCHAR",
+        "CREATE TABLE artist_lastfm_similarity (id INTEGER PRIMARY KEY, source_artist_name VARCHAR NOT NULL, source_artist_key VARCHAR NOT NULL, "
+        "similar_artist_name VARCHAR NOT NULL, similar_artist_key VARCHAR NOT NULL, match_score FLOAT, source_mbid VARCHAR, similar_mbid VARCHAR)",
+        "CREATE TABLE track_lastfm_similarity (id INTEGER PRIMARY KEY, source_track_id INTEGER NOT NULL REFERENCES tracks (id), "
+        "similar_track_id INTEGER REFERENCES tracks (id), similar_track_key VARCHAR NOT NULL, match_score FLOAT)",
+        "CREATE TABLE artist_lastfm_checks (artist_key VARCHAR PRIMARY KEY, artist_name VARCHAR NOT NULL)",
+    ):
+        connection.execute(text(statement))
+
+
+def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin, db_session_factory):
+    from sqlalchemy import inspect, text
+
+    from app.db import engine
+    from app.db_migrations import RETIRED_SOURCE, retire_previous_enrichment
+    from app.models.app_setting import AppSetting
+    from app.models.music_similarity import ArtistSimilarity, TrackSimilarity
+    from app.models.track import Track
+    from app.models.track_genre import TrackGenre
+    from app.services import music_data
+
+    enriched = _make_track(db_session_factory, f"{PREFIX}up-enriched.mp3", title="Up A", artist="MD Carry", raw_genre="Hip-Hop/Rap")
+    edited = _make_track(db_session_factory, f"{PREFIX}up-edited.mp3", title="Up B", artist="MD Carry", raw_genre="Rock")
+    marked = _make_track(db_session_factory, f"{PREFIX}up-marked.mp3", title="Up C", artist="MD Carry", genres_set_by="admin")
     db = db_session_factory()
+    db.add_all(
+        [
+            # Enrichment wrote to this one: the file's tag (read as two genres by an older version) and two fetched tags.
+            TrackGenre(track_id=enriched, genre="Hip-Hop"),
+            TrackGenre(track_id=enriched, genre="Rap"),
+            TrackGenre(track_id=enriched, genre="West Coast", source="legacy"),
+            TrackGenre(track_id=enriched, genre="G-Funk"),
+            # Enrichment never wrote to this one, yet it has a genre that is not the file's: somebody's edit.
+            TrackGenre(track_id=edited, genre="Shoegaze"),
+            TrackGenre(track_id=marked, genre="Country"),
+        ]
+    )
+    # Earlier tests may have left rows; the carry only fills empty tables.
+    db.query(ArtistSimilarity).delete(synchronize_session=False)
+    db.query(TrackSimilarity).delete(synchronize_session=False)
+    if db.query(AppSetting).first() is None:
+        db.add(AppSetting())
+    db.commit()
+    db.close()
+
     try:
-        if db.query(ArtistSimilarity).first() or db.query(TrackSimilarity).first():
-            pytest.skip("another test left rows in the neutral tables")
-        db.add_all(
-            [
-                ArtistLastfmSimilarity(source_artist_name="MD Carry", source_artist_key="md carry", similar_artist_name="MD Friend", similar_artist_key="md friend", match_score=0.7),
-                TrackLastfmSimilarity(source_track_id=a, similar_track_id=b, source_track_name="Carry A", source_artist_name="MD Carry", similar_track_name="Carry B", similar_artist_name="MD Carry", source_track_key="md carry::carry a", similar_track_key="md carry::carry b", match_score=0.6),
-                TrackLastfmSimilarity(source_track_id=a, similar_track_id=None, source_track_name="Carry A", source_artist_name="MD Carry", similar_track_name="Gone", similar_artist_name="Nobody", source_track_key="md carry::carry a", similar_track_key="nobody::gone", match_score=0.9),
-            ]
-        )
-        db.commit()
-        carry_similarity_into_neutral_tables()
-        carry_similarity_into_neutral_tables()  # a second boot copies nothing more
-        artists = [(r.similar_artist_key, r.source, r.match_score) for r in db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key == "md carry")]
-        tracks = [(r.similar_track_id, r.source, r.match_score) for r in db.query(TrackSimilarity).filter(TrackSimilarity.source_track_id == a)]
-        assert artists == [("md friend", "lastfm", 0.7)]
-        assert tracks == [(b, "lastfm", 0.6)]  # only the pair whose other end is in the library
+        with engine.begin() as connection:
+            _old_shape(connection)
+            connection.execute(text("UPDATE tracks SET lastfm_tags_enriched = TRUE WHERE id = :id"), {"id": enriched})
+            connection.execute(text("UPDATE app_settings SET lastfm_api_key = 'a-key', lastfm_api_secret = 'a-secret', lastfm_session_key = 'a-session'"))
+            connection.execute(
+                text("INSERT INTO artist_lastfm_similarity (id, source_artist_name, source_artist_key, similar_artist_name, similar_artist_key, match_score) VALUES (1, 'MD Carry', 'md carry', 'MD Friend', 'md friend', 0.7)")
+            )
+            connection.execute(text("INSERT INTO track_lastfm_similarity (id, source_track_id, similar_track_id, similar_track_key, match_score) VALUES (1, :a, :b, 'k1', 0.6), (2, :a, NULL, 'k2', 0.9)"), {"a": enriched, "b": edited})
+            connection.execute(text("INSERT INTO artist_lastfm_checks (artist_key, artist_name) VALUES ('md carry', 'MD Carry')"))
+            connection.execute(text("INSERT INTO job_locks (job_name, is_running) VALUES ('lastfm_enrichment', FALSE)"))
+
+        retire_previous_enrichment()
+
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        assert not {"artist_lastfm_similarity", "track_lastfm_similarity", "artist_lastfm_checks"} & tables
+        assert not [c["name"] for c in inspector.get_columns("tracks") if "lastfm" in c["name"]]
+        assert not [c["name"] for c in inspector.get_columns("app_settings") if "lastfm" in c["name"]]  # the key and session went with them
+
+        db = db_session_factory()
+        try:
+            assert db.execute(text("SELECT COUNT(*) FROM job_locks WHERE job_name = 'lastfm_enrichment'")).scalar() == 0
+            # Carried, marked with where they came from; only pairs with both ends in the library.
+            assert [(r.similar_artist_key, r.source, r.match_score) for r in db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key == "md carry")] == [("md friend", RETIRED_SOURCE, 0.7)]
+            assert [(r.similar_track_id, r.source, r.match_score) for r in db.query(TrackSimilarity).filter(TrackSimilarity.source_track_id == enriched)] == [(edited, RETIRED_SOURCE, 0.6)]
+            # Every genre row has a source now.
+            assert _genre_rows(db_session_factory, enriched) == {"Hip-Hop": ("file", None), "Rap": ("file", None), "West Coast": (RETIRED_SOURCE, None), "G-Funk": (RETIRED_SOURCE, None)}
+            assert _genre_rows(db_session_factory, edited) == {"Shoegaze": ("admin", None)}
+            assert _genre_rows(db_session_factory, marked) == {"Country": ("admin", None)}
+            assert db.get(Track, edited).genres_set_by == "admin"  # the old edit is recognised, and kept for good
+            assert db.get(Track, enriched).genres_set_by is None
+        finally:
+            db.close()
+
+        retire_previous_enrichment()  # a second boot finds nothing to do
+        assert _genre_rows(db_session_factory, enriched)["West Coast"] == (RETIRED_SOURCE, None)
+
+        # Once a run has covered the library, what was carried over goes.
+        db = db_session_factory()
+        try:
+            removed = music_data.remove_retired_rows(db)
+            assert removed["genre_rows"] >= 2 and removed["similar_artist_rows"] >= 1 and removed["similar_track_rows"] >= 1
+            assert music_data.remove_retired_rows(db) == {"genre_rows": 0, "similar_artist_rows": 0, "similar_track_rows": 0}
+        finally:
+            db.close()
+        assert _genre_rows(db_session_factory, enriched) == {"Hip-Hop": ("file", None), "Rap": ("file", None)}
+        assert _genre_rows(db_session_factory, edited) == {"Shoegaze": ("admin", None)}
     finally:
-        db.query(TrackLastfmSimilarity).filter(TrackLastfmSimilarity.source_track_id == a).delete(synchronize_session=False)
-        db.query(ArtistLastfmSimilarity).filter(ArtistLastfmSimilarity.source_artist_key == "md carry").delete(synchronize_session=False)
-        db.commit()
+        retire_previous_enrichment()  # whatever happened above, leave no old shape behind for the tests that follow
+
+
+def test_with_the_job_switched_off_the_carried_rows_do_not_wait_for_it(admin, db_session_factory):
+    from app.db_migrations import RETIRED_SOURCE, retire_previous_enrichment
+    from app.models.music_similarity import ArtistSimilarity
+
+    db = db_session_factory()
+    db.add(ArtistSimilarity(source_artist_key="md off", source_artist_name="MD Off", similar_artist_key="md near", similar_artist_name="MD Near", match_score=0.5, source=RETIRED_SOURCE))
+    db.commit()
+    db.close()
+    body = admin.get("/api/settings").json()
+    kept = {key: body[key] for key in ("cleanup_enabled", "cleanup_time", "scan_enabled", "scan_time")}
+    try:
+        retire_previous_enrichment()  # on: the rows wait for the job to replace them
+        db = db_session_factory()
+        assert db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key == "md off").count() == 1
         db.close()
+        admin.put("/api/settings", json={**kept, "music_data_enabled": False})
+        retire_previous_enrichment()
+        db = db_session_factory()
+        assert db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key == "md off").count() == 0
+        db.close()
+    finally:
+        admin.put("/api/settings", json={**kept, "music_data_enabled": True})

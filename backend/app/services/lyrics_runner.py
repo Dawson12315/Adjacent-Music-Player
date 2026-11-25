@@ -7,7 +7,7 @@ and a background transcode slot, so a listener's stream always has the CPU
 first; the model work itself runs on a bounded number of threads.
 
 Progress is in memory and polled by the clients, the same shape as the scan
-and the Last.fm job. A failure is remembered per track for a while so the
+and the music-data job. A failure is remembered per track for a while so the
 client can say why, then forgotten so it can be tried again.
 """
 

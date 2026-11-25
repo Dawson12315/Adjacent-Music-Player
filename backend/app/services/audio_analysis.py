@@ -9,7 +9,7 @@ track at a time, under the "audio_analysis" job lock and a background
 transcode slot, so a listener's stream always has the CPU first.
 
 Progress is in memory and polled by the Settings card, the same shape as the
-scan, the Last.fm job and lyrics generation.
+scan, the music-data job and lyrics generation.
 """
 
 from __future__ import annotations

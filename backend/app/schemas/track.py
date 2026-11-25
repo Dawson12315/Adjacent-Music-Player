@@ -24,7 +24,6 @@ class TrackResponse(BaseModel):
     raw_album: Optional[str] = None
     raw_genre: Optional[str] = None
     musicbrainz_recording_id: Optional[str] = None
-    lastfm_tags_enriched: bool = False
     duration_seconds: Optional[float] = None
     track_number: Optional[int] = None
     disc_number: Optional[int] = None

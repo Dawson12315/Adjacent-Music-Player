@@ -1,7 +1,7 @@
 """A transferred artist is retired, picture and all.
 
 There is no artist table: an artist is a name on tracks and credits, plus a
-picture row (and file) and Last.fm similarity rows keyed by that name. A
+picture row (and file) and similar-artist rows keyed by that name. A
 transfer moved the songs and left the rest behind; so did deleting an
 artist's last track. Now a transfer retires the source — the target
 inherits the picture if it has none — a rename re-keys both, and the

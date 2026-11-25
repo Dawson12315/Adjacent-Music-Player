@@ -18,7 +18,7 @@ from app.db_migrations import (
     sync_model_columns,
     sync_model_indexes,
     turn_playlists_newest_first,
-    carry_similarity_into_neutral_tables,
+    retire_previous_enrichment,
 )
 from app.middleware.body_limit import BodySizeLimitMiddleware
 from app.routes.albums import router as albums_router
@@ -297,7 +297,7 @@ def on_startup():
     dedupe_playlist_tracks()
     sync_model_indexes()
     turn_playlists_newest_first()
-    carry_similarity_into_neutral_tables()
+    retire_previous_enrichment()
 
     # Jobs die with the process; their locks must not survive it.
     release_all_job_locks()

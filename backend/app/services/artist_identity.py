@@ -2,7 +2,7 @@
 
 There is no artist table. An artist is a name on tracks and credits, plus
 two name-keyed rows that outlive those: a picture (`artist_artwork`, with a
-file under uploads) and Last.fm similarity rows. A transfer moved the songs
+file under uploads) and similar-artist rows. A transfer moved the songs
 and left both behind; deleting an artist's last track did the same. This
 is the one place that knows every such row, so the routes that retire an
 artist, or rename one, do it whole.

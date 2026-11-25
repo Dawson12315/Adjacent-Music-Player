@@ -14,9 +14,10 @@ One job, three phases, each picking up where the last run stopped:
 A track whose genres someone set by hand is never given genres here (see
 `Track.genres_set_by`); it still gets its identifiers and its neighbours.
 
-Rows written by the Last.fm enrichment this replaces are swapped out as the
-new data arrives, track by track and artist by artist, so nothing goes dark
-in between. Where the catalogue has nothing, what was there stays.
+Rows carried over from the enrichment this replaced (db_migrations) are
+swapped out as the new data arrives, track by track and artist by artist, so
+nothing goes dark in between, and whatever is left of them is deleted once a
+run has covered the whole library's genres and artists.
 
 The job runs nightly and can be started from Settings. It needs no key and
 sends nothing about the people using the server.
@@ -33,6 +34,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, or_
 
 from app.db import SessionLocal
+from app.db_migrations import RETIRED_SOURCE
 from app.models.app_setting import AppSetting
 from app.models.music_similarity import SOURCE_LISTENBRAINZ, ArtistLookup, ArtistSimilarity, TrackSimilarity
 from app.models.track import Track
@@ -41,7 +43,7 @@ from app.models.track_genre import GENRES_SET_BY_ADMIN, TrackGenre
 from app.services import listenbrainz
 from app.services.job_locking import JobHeartbeat, release_job_lock, try_acquire_job_lock
 from app.services.metadata_normalizer import normalize_genre_list
-from app.services.recommendations.genre_utils import is_non_genre_tag
+from app.services.recommendations.genre_utils import is_non_genre_tag, map_genre_to_family, normalize_genre_name
 from app.utils.artist_normalization import normalize_artist_name
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,10 @@ DEFAULT_TIME = "02:00"
 RUN_BUDGET_SECONDS = 75 * 60
 
 SOURCE_GENRES = "musicbrainz"
+# Rows carried over from the enrichment this job replaced keep that source's
+# name (db_migrations knows it) until this job has done its work; then they
+# are deleted (see `remove_retired_rows`).
+FETCHED_SOURCES = (SOURCE_GENRES, RETIRED_SOURCE)
 # How long an answer stands before it is asked for again.
 GENRES_RECHECK = timedelta(days=120)
 SIMILAR_ARTISTS_RECHECK = timedelta(days=45)
@@ -167,26 +173,15 @@ def apply_genres(db, track: Track, genres: list[tuple[str, int]]) -> bool:
     if track.genres_set_by == GENRES_SET_BY_ADMIN or not genres:
         return False
     rows = db.query(TrackGenre).filter(TrackGenre.track_id == track.id).all()
-    unlabelled = [row for row in rows if row.source in (None, "legacy") and not from_the_file(row.genre, track.raw_genre)]
-    if unlabelled and not track.lastfm_tags_enriched:
-        # Rows that are not the file's, on a track no enrichment ever wrote
-        # to, can only be an edit from before edits were marked. Mark it now
-        # and leave the genres as the person set them.
-        for row in rows:
-            if row.source in (None, "legacy"):
-                row.source = GENRES_SET_BY_ADMIN
-        track.genres_set_by = GENRES_SET_BY_ADMIN
-        return False
     kept: set[str] = set()
     for row in rows:
         key = (row.genre or "").casefold()
-        if row.source == "file" or (row.source in (None, "legacy") and from_the_file(row.genre, track.raw_genre)):
-            # A row from before sources were recorded that is the file's tag,
-            # or a piece of it, is the file's; say so, and keep it.
-            row.source = "file"
-            kept.add(key)
-        else:
+        if row.source in FETCHED_SOURCES:
             db.delete(row)
+        else:
+            # The file's own genres stay. (Every row has a source: the ones
+            # from before sources were recorded were sorted out at upgrade.)
+            kept.add(key)
     db.flush()
     for name, weight in genres:
         if name.casefold() in kept:
@@ -424,11 +419,50 @@ def store_similar_tracks(db, track_id: int, neighbours: list[dict], by_mbid: dic
     return len(ranked)
 
 
+def mixed_batches(pending: list[tuple], size: int) -> list[list[tuple[int, str]]]:
+    """Group (track id, recording id, genre, artist) rows into requests of up
+    to `size`, no two from the same genre family or the same artist.
+
+    The service answers a request for several recordings with one list, and a
+    neighbour two of them share is given to only one. Recordings from
+    different families rarely share any (94% of each one's nearest thirty
+    survive, measured), where five from one family lose up to a third. So a
+    request only ever mixes families; what cannot be mixed is asked alone,
+    which is slower and exact. Order within a family is kept, so the
+    most-played are still asked first.
+    """
+    from collections import deque
+
+    queues: dict[str, deque] = {}
+    for track_id, mbid, genre, artist in pending:
+        artist_key = normalize_artist_name(artist or "")
+        family = map_genre_to_family(normalize_genre_name(genre or "")) or f"none:{artist_key}"
+        queues.setdefault(family, deque()).append((track_id, mbid, artist_key))
+    batches: list[list[tuple[int, str]]] = []
+    while queues:
+        batch: list[tuple[int, str]] = []
+        artists: set[str] = set()
+        for family in list(queues):
+            queue = queues[family]
+            track_id, mbid, artist_key = queue[0]
+            if artist_key and artist_key in artists:
+                continue
+            queue.popleft()
+            if not queue:
+                del queues[family]
+            batch.append((track_id, mbid))
+            artists.add(artist_key)
+            if len(batch) >= size:
+                break
+        batches.append(batch)
+    return batches
+
+
 def refresh_similar_tracks(db, *, heartbeat=None, stop=None, deadline: float | None = None) -> dict:
     """Phase 3. The tracks the catalogue has counted the most plays for first."""
     cutoff = datetime.utcnow() - SIMILAR_TRACKS_RECHECK
     pending = (
-        db.query(Track.id, Track.musicbrainz_recording_id)
+        db.query(Track.id, Track.musicbrainz_recording_id, Track.genre, Track.artist)
         .filter(
             Track.musicbrainz_recording_id.isnot(None),
             Track.listen_count >= SIMILAR_TRACKS_MIN_LISTENS,
@@ -443,7 +477,8 @@ def refresh_similar_tracks(db, *, heartbeat=None, stop=None, deadline: float | N
         return summary
     by_mbid, by_name = library_lookups(db)
     failures = 0
-    for start in range(0, len(pending), listenbrainz.SIMILAR_RECORDINGS_BATCH):
+    done = 0
+    for chunk in mixed_batches(pending, listenbrainz.SIMILAR_RECORDINGS_BATCH):
         if stop is not None and stop():
             summary["stopped"] = "stopped"
             break
@@ -452,7 +487,6 @@ def refresh_similar_tracks(db, *, heartbeat=None, stop=None, deadline: float | N
             break
         if heartbeat is not None:
             heartbeat.tick()
-        chunk = pending[start : start + listenbrainz.SIMILAR_RECORDINGS_BATCH]
         result = listenbrainz.similar_recordings([mbid for _track_id, mbid in chunk])
         if not result.ok:
             failures += 1
@@ -473,8 +507,26 @@ def refresh_similar_tracks(db, *, heartbeat=None, stop=None, deadline: float | N
             {Track.similar_checked_at: now}, synchronize_session=False
         )
         db.commit()
-        _set(done=min(start + len(chunk), len(pending)))
+        done += len(chunk)
+        _set(done=done)
     return summary
+
+
+def remove_retired_rows(db) -> dict:
+    """Delete what was carried over from the enrichment this job replaced:
+    genre rows, similar-artist rows and similar-track rows still under its
+    name. Called once a run has fetched genres and neighbours for the whole
+    library, so the replacement is in place before the old data goes. Safe to
+    call again; it finds nothing."""
+    removed = {
+        "genre_rows": db.query(TrackGenre).filter(TrackGenre.source == RETIRED_SOURCE).delete(synchronize_session=False),
+        "similar_artist_rows": db.query(ArtistSimilarity).filter(ArtistSimilarity.source == RETIRED_SOURCE).delete(synchronize_session=False),
+        "similar_track_rows": db.query(TrackSimilarity).filter(TrackSimilarity.source == RETIRED_SOURCE).delete(synchronize_session=False),
+    }
+    db.commit()
+    if any(removed.values()):
+        logger.info("Carried-over rows removed: %s", removed)
+    return {key: int(value or 0) for key, value in removed.items()}
 
 
 # ---------------------------------------------------------------------- runner
@@ -491,9 +543,30 @@ def run_music_data(budget_seconds: float | None = RUN_BUDGET_SECONDS) -> dict:
             if _stop.is_set():
                 break
             summary[name] = phase(db, heartbeat=heartbeat, stop=_stop.is_set, deadline=deadline)
+            if name == "artists" and _finished(summary.get("genres")) and _finished(summary["artists"]):
+                # Genres and neighbours are in for the whole library: what the
+                # earlier enrichment left can go, and the map can use the new
+                # data now rather than after the long similar-tracks phase.
+                summary["retired"] = remove_retired_rows(db)
+                _rebuild_map()
     finally:
         db.close()
     return summary
+
+
+def _finished(part: dict | None) -> bool:
+    return isinstance(part, dict) and part.get("stopped") is None
+
+
+def _rebuild_map() -> None:
+    try:
+        from app.services.recommendations.rec_cache import invalidate_library_caches
+        from app.services.recommendations.vector_map import start_vector_rebuild_background
+
+        invalidate_library_caches()
+        start_vector_rebuild_background()
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not start the map rebuild after the music-data run", exc_info=True)
 
 
 def _changed_anything(summary: dict) -> bool:
@@ -532,14 +605,7 @@ def _work(budget_seconds: float | None) -> None:
             db.close()
         if _changed_anything(summary):
             # New genres and neighbours move things on the map.
-            try:
-                from app.services.recommendations.rec_cache import invalidate_library_caches
-                from app.services.recommendations.vector_map import start_vector_rebuild_background
-
-                invalidate_library_caches()
-                start_vector_rebuild_background()
-            except Exception:  # noqa: BLE001
-                logger.warning("Could not start the map rebuild after the music-data run", exc_info=True)
+            _rebuild_map()
 
 
 def start_background(budget_seconds: float | None = RUN_BUDGET_SECONDS) -> bool:

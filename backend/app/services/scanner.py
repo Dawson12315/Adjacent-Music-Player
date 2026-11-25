@@ -80,8 +80,9 @@ def _refresh_track_metadata(db, track_id: int, file_path: Path, stat, base_path=
 
     Titles, artists and albums follow the file; edits made in Adjacent to
     those same fields are overwritten by the tag, which is what "the file is
-    the source of truth" has to mean. Genres are left alone: the Last.fm
-    enrichment adds to them and a re-read must not undo that.
+    the source of truth" has to mean. Genres are left alone: the
+    music-data job adds to them, people set them by hand, and a re-read must
+    not undo either.
     """
     try:
         metadata = extract_track_metadata(str(file_path))

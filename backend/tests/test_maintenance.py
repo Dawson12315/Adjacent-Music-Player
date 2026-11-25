@@ -341,12 +341,12 @@ def _release(db_session_factory, name):
         db.close()
 
 
-@pytest.mark.parametrize("name", ["cleanup", "scan", "lastfm_enrichment"])
+@pytest.mark.parametrize("name", ["cleanup", "scan", "music_data"])
 def test_a_skipped_run_leaves_the_running_jobs_lock_alone(client, db_session_factory, name):
     """The early return on a failed acquire used to sit inside the try whose
     finally released — unlocking the job that was actually running."""
     from app.services import scheduler
-    from app.services.lastfm_enrichment_runner import run_lastfm_enrichment_with_lock
+    from app.services import music_data
 
     _hold_lock(db_session_factory, name)
     try:
@@ -355,7 +355,7 @@ def test_a_skipped_run_leaves_the_running_jobs_lock_alone(client, db_session_fac
         elif name == "scan":
             scheduler._run_scan_job()
         else:
-            assert run_lastfm_enrichment_with_lock() is False
+            music_data._work(None)  # returns at the lock, before any request is made
 
         assert _lock_running(db_session_factory, name), f"{name} lock was released by a skipped run"
     finally:

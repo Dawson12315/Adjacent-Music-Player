@@ -42,7 +42,8 @@ too: fetched genres are added beside it, not in place of it.
 
 MusicBrainz identifiers of recordings and artists in the library, and
 nothing else. Nothing about the people using the server is sent: no account,
-no listening history, no play counts.
+no listening history, no play counts. Adjacent does not scrobble: plays are
+counted on the server, for its own stats and recommendations, and stay there.
 
 Each request carries a User-Agent naming Adjacent and a contact address, as
 both services require. Set `MUSICBRAINZ_EMAIL` to use your own address; the
@@ -57,8 +58,11 @@ minutes after boot instead of waiting for the night.
 Requests are kept to about one a second, as ListenBrainz asks. Genres are
 asked for 500 tracks at a time, so a library of 40,000 tracks is covered in
 a few minutes. Similar artists take one request per artist. Similar tracks
-are asked five at a time, most-played first, and a large library finishes
-them over two or three nights.
+are asked most-played first, up to five in a request but only ever five from
+different genre families and different artists: the service gives a
+neighbour two songs share to just one of them, and songs from different
+families rarely share any. What cannot be mixed is asked one at a time. A
+large library finishes them over several nights.
 
 Answers are kept and asked for again only after a while: genres every 120
 days, similar artists every 45, similar tracks every 90. When the run

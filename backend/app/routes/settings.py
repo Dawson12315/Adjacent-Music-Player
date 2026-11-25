@@ -1,24 +1,14 @@
-from urllib.parse import urlencode
-
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.dependencies.auth import get_current_user, require_admin
+from app.dependencies.auth import require_admin
 from app.models.app_setting import AppSetting
 from app.models.track import Track
 from app.models.user import User
 from app.schemas.database import DatabaseConnectionRequest
 from app.schemas.settings import AppSettingsResponse, AppSettingsUpdate
-from app.services.lastfm import get_lastfm_session, scrobble_track
-from app.services.lastfm_enrichment_control import request_stop
-from app.services.lastfm_enrichment_progress import get_progress, mark_stopping
-from app.services.lastfm_enrichment_runner import (
-    is_lastfm_enrichment_running,
-    start_lastfm_enrichment_background,
-)
 from app.services.musicbrainz_backfill_runner import (
     is_musicbrainz_backfill_running,
     start_musicbrainz_backfill_background,
@@ -45,12 +35,6 @@ def settings_response(settings: AppSetting) -> dict:
         "audio_analysis_time": settings.audio_analysis_time or AUDIO_DEFAULT_TIME,
         "music_data_enabled": settings.music_data_enabled is not False,
         "music_data_time": settings.music_data_time or MUSIC_DATA_DEFAULT_TIME,
-        "lastfm_api_key": settings.lastfm_api_key,
-        "lastfm_api_secret_set": bool(settings.lastfm_api_secret),
-        "lastfm_username": settings.lastfm_username,
-        "lastfm_session_key_set": bool(settings.lastfm_session_key),
-        "lastfm_enrichment_enabled": settings.lastfm_enrichment_enabled,
-        "lastfm_enrichment_time": settings.lastfm_enrichment_time,
     }
 
 
@@ -73,12 +57,6 @@ def get_or_create_settings(db: Session) -> AppSetting:
         audio_analysis_time=None,
         music_data_enabled=True,
         music_data_time=None,
-        lastfm_api_key=None,
-        lastfm_api_secret=None,
-        lastfm_username=None,
-        lastfm_session_key=None,
-        lastfm_enrichment_enabled=False,
-        lastfm_enrichment_time=None,
     )
 
     db.add(settings)
@@ -127,14 +105,6 @@ def update_settings(
         settings.music_data_enabled = payload.music_data_enabled
     if payload.music_data_time is not None:
         settings.music_data_time = payload.music_data_time or None
-    settings.lastfm_api_key = payload.lastfm_api_key
-    settings.lastfm_username = payload.lastfm_username
-    settings.lastfm_enrichment_enabled = payload.lastfm_enrichment_enabled
-    settings.lastfm_enrichment_time = payload.lastfm_enrichment_time
-
-    # Write-only secret: None means "keep", "" means "clear", anything else replaces.
-    if payload.lastfm_api_secret is not None:
-        settings.lastfm_api_secret = payload.lastfm_api_secret or None
 
     db.commit()
     db.refresh(settings)
@@ -143,152 +113,6 @@ def update_settings(
     sync_folder_watch(enabled=bool(settings.watch_enabled))
 
     return settings_response(settings)
-
-
-@router.post("/settings/lastfm/enrich", tags=["settings"])
-def trigger_lastfm_enrichment(
-    current_user: User = Depends(require_admin),
-):
-    if is_lastfm_enrichment_running():
-        return {
-            "started": False,
-            "reason": "already_running",
-        }
-
-    started = start_lastfm_enrichment_background()
-
-    return {
-        "started": started,
-        "reason": "started" if started else "already_running",
-    }
-
-
-@router.post("/settings/lastfm/stop", tags=["settings"])
-def stop_lastfm_enrichment(
-    current_user: User = Depends(require_admin),
-):
-    request_stop()
-    mark_stopping()
-    return {"status": "stopping"}
-
-
-@router.get("/settings/lastfm/progress", tags=["settings"])
-def get_lastfm_enrichment_progress(
-    current_user: User = Depends(get_current_user),
-):
-    response = JSONResponse(content=get_progress())
-    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    response.headers["Pragma"] = "no-cache"
-    response.headers["Expires"] = "0"
-    return response
-
-
-@router.get("/settings/lastfm/auth-url", tags=["settings"])
-def get_lastfm_auth_url(
-    callback_url: str = Query(...),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
-):
-    settings = get_or_create_settings(db)
-
-    if not settings.lastfm_api_key:
-        raise HTTPException(status_code=400, detail="Missing Last.fm API key")
-
-    query = urlencode(
-        {
-            "api_key": settings.lastfm_api_key,
-            "cb": callback_url,
-        }
-    )
-
-    auth_url = f"https://www.last.fm/api/auth/?{query}"
-
-    return {"auth_url": auth_url}
-
-
-@router.post("/settings/lastfm/session", response_model=AppSettingsResponse, tags=["settings"])
-def create_lastfm_session(
-    token: str = Query(...),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
-):
-    settings = get_or_create_settings(db)
-
-    if not settings.lastfm_api_key or not settings.lastfm_api_secret:
-        raise HTTPException(status_code=400, detail="Missing Last.fm API key or secret")
-
-    result = get_lastfm_session(
-        token=token,
-        api_key=settings.lastfm_api_key,
-        api_secret=settings.lastfm_api_secret,
-    )
-
-    if not result["success"]:
-        raise HTTPException(
-            status_code=400,
-            detail=result["error"] or "Failed to create Last.fm session",
-        )
-
-    settings.lastfm_session_key = result["session_key"]
-    settings.lastfm_username = result["username"]
-
-    db.commit()
-    db.refresh(settings)
-
-    return settings_response(settings)
-
-
-@router.post("/settings/lastfm/test-scrobble", tags=["settings"])
-def test_lastfm_scrobble(
-    track: str,
-    artist: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
-):
-    settings = get_or_create_settings(db)
-
-    result = scrobble_track(
-        api_key=settings.lastfm_api_key,
-        api_secret=settings.lastfm_api_secret,
-        session_key=settings.lastfm_session_key,
-        track_name=track,
-        artist_name=artist,
-    )
-
-    return result
-
-
-@router.get("/settings/lastfm/readiness", tags=["settings"])
-def get_lastfm_readiness(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
-):
-    total_tracks = db.query(func.count(Track.id)).scalar() or 0
-
-    tracks_missing_mbid = (
-        db.query(func.count(Track.id))
-        .filter(Track.musicbrainz_recording_id.is_(None))
-        .scalar()
-        or 0
-    )
-
-    tracks_with_mbid = total_tracks - tracks_missing_mbid
-
-    progress_percent = 0
-    if total_tracks > 0:
-        progress_percent = round((tracks_with_mbid / total_tracks) * 100)
-
-    ready = total_tracks > 0 and tracks_missing_mbid == 0
-
-    return {
-        "total_tracks": total_tracks,
-        "tracks_with_mbid": tracks_with_mbid,
-        "tracks_missing_mbid": tracks_missing_mbid,
-        "progress_percent": progress_percent,
-        "ready": ready,
-        "musicbrainz_backfill_running": is_musicbrainz_backfill_running(),
-        "musicbrainz_resume_available": tracks_missing_mbid > 0,
-    }
 
 
 @router.post("/settings/musicbrainz/resume", tags=["settings"])

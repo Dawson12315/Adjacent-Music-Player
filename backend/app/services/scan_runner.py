@@ -3,8 +3,8 @@
 A full import walks tens of thousands of files over what is often a network
 mount. Running that inside the HTTP request meant the scan button blocked for
 up to an hour with no feedback, died with the connection, and left the job
-lock stuck. The scan now runs in a daemon thread and reports progress the same
-way Last.fm enrichment does.
+lock stuck. The scan now runs in a daemon thread and reports its progress,
+which the clients poll.
 """
 
 import logging

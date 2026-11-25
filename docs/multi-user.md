@@ -94,4 +94,3 @@ recommendations against the shared library.
 - If Postgres is ever unreachable at boot, the backend retries for ~30
   seconds, then exits with a log message explaining exactly that — it will
   not silently start empty.
-- Last.fm scrobbling stays a single global account (the admin's) for now.

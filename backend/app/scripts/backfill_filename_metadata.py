@@ -7,7 +7,7 @@ again from the file when it can be reached; every other row is resolved from
 the tags it stored. The scanner does the same repair on its own during its
 next walk; this script is for doing it now, in one go.
 
-Genres are left alone (the Last.fm enrichment adds to them).
+Genres are left alone (the music-data job adds to them).
 """
 
 from pathlib import Path

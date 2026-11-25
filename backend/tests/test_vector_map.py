@@ -230,7 +230,7 @@ def test_the_recommender_reads_the_map(db_session_factory, map_library):
     assert heavy_positions, ids
     assert not pop_positions or min(heavy_positions) < min(pop_positions)
     # The map spoke: every candidate carries its fit; the heavy act is nearer
-    # than pop, and the track Last.fm tied to the seed is near enough to be
+    # than pop, and the track the catalogue tied to the seed is near enough to be
     # called aligned.
     fits = {item["track"]["id"]: item["debug"]["retrieval_sources"].get("vector") for item in recs}
     assert all(fit is not None for fit in fits.values()), fits

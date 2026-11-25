@@ -87,7 +87,6 @@ def _sync_scheduler_jobs():
 
         cleanup_job_id = "scheduled_cleanup"
         scan_job_id = "scheduled_scan"
-        lastfm_enrichment_job_id = "scheduled_lastfm_enrichment"
         lyrics_job_id = "scheduled_lyrics"
         audio_job_id = "scheduled_audio_analysis"
 
@@ -156,7 +155,6 @@ def _sync_scheduler_jobs():
 
         existing_cleanup = _scheduler.get_job(cleanup_job_id)
         existing_scan = _scheduler.get_job(scan_job_id)
-        existing_lastfm_enrichment = _scheduler.get_job(lastfm_enrichment_job_id)
 
         if settings and settings.cleanup_enabled and settings.cleanup_time:
             cleanup_hour, cleanup_minute = settings.cleanup_time.split(":")
@@ -193,11 +191,6 @@ def _sync_scheduler_jobs():
             )
         elif existing_scan:
             _scheduler.remove_job(scan_job_id)
-
-        # The Last.fm nightly job is retired: the music-data job above does
-        # its work. A job left scheduled by an earlier version is removed.
-        if existing_lastfm_enrichment:
-            _scheduler.remove_job(lastfm_enrichment_job_id)
 
     except Exception as error:
         logger.warning(f"Scheduler sync error: {error}")
@@ -312,7 +305,7 @@ def start_scheduler():
         coalesce=True,
     )
 
-    # Not settings-gated: the map is derived from tags, Last.fm similarity
+    # Not settings-gated: the map is derived from tags, similarity rows
     # and co-occurrence, so it is rebuilt after the co-occurrence rebuild.
     _scheduler.add_job(
         _run_vector_map_rebuild_job,

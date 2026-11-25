@@ -11,12 +11,6 @@ class AppSetting(Base):
     cleanup_time = Column(String, nullable=True)
     scan_enabled = Column(Boolean, nullable=False, default=False)
     scan_time = Column(String, nullable=True)
-    lastfm_enrichment_enabled = Column(Boolean, nullable=False, default=False)
-    lastfm_enrichment_time = Column(String, nullable=True)
-    lastfm_api_key = Column(String, nullable=True)
-    lastfm_api_secret = Column(String, nullable=True)
-    lastfm_username = Column(String, nullable=True)
-    lastfm_session_key = Column(String, nullable=True)
     # Set once the existing playlists were turned newest-first (2 Nov 2026);
     # nullable so older installs gain the column at boot and the turn runs.
     playlists_newest_first = Column(Boolean, nullable=True)
