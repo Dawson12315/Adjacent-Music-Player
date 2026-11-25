@@ -416,9 +416,15 @@ def test_the_job_is_on_by_default_and_the_card_can_read_and_switch_it(admin, mon
     assert payload["job"]["enabled"] is True and payload["job"]["is_running"] is False
     assert {"tracks", "tracks_with_id", "tracks_asked", "artists_identified", "tracks_with_similar_tracks"} <= set(payload)
 
-    started = []
-    monkeypatch.setattr(music_data, "start_background", lambda *a, **k: (started.append(1), True)[1])
-    assert admin.post("/api/music-data/run").status_code == 202 and started
+    # The answer to "start" already says running: the card must not flicker
+    # back to "Fetch now" while the thread takes its first turn.
+    ran = []
+    monkeypatch.setattr(music_data, "_work", lambda budget: ran.append(budget))
+    begun = admin.post("/api/music-data/run")
+    assert begun.status_code == 202 and begun.json()["started"] is True and begun.json()["is_running"] is True
+    music_data._thread.join(timeout=5)
+    assert ran
+    music_data._set(is_running=False)
 
     # An older client's save leaves the switch out, and must not turn it off.
     kept = {key: body[key] for key in ("cleanup_enabled", "cleanup_time", "scan_enabled", "scan_time")}

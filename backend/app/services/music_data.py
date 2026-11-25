@@ -582,6 +582,7 @@ def _work(budget_seconds: float | None) -> None:
     try:
         if not try_acquire_job_lock(db, JOB_NAME):
             logger.info("Music data skipped: another run holds the lock")
+            _set(is_running=False)
             return
     finally:
         db.close()
@@ -615,6 +616,9 @@ def start_background(budget_seconds: float | None = RUN_BUDGET_SECONDS) -> bool:
         if _thread is not None and _thread.is_alive():
             return False
         _stop.clear()
+        # Said before the thread has had its first turn, so the answer to
+        # "start" already reads as running and the card does not flicker.
+        _progress.update(is_running=True, phase=None, done=0, total=0, started_at=time.time(), finished_at=None, last_error=None)
         _thread = threading.Thread(target=_work, args=(budget_seconds,), name="music-data", daemon=True)
         _thread.start()
         return True
