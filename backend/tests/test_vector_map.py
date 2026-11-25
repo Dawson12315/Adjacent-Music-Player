@@ -1,6 +1,6 @@
 """The map: where artists and tracks sit, and how the recommender and radio
 read it. A small library with two metal acts, a pop act, and an act with no
-tags at all that Last.fm says is near one of the metal acts."""
+tags at all that the catalogue says is near one of the metal acts."""
 import numpy as np
 import pytest
 
@@ -15,7 +15,7 @@ def _tags(db_session_factory, track_ids, tags):
     try:
         for track_id in track_ids:
             for genre, weight in tags:
-                db.add(TrackGenre(track_id=track_id, genre=genre, weight=weight, source="lastfm"))
+                db.add(TrackGenre(track_id=track_id, genre=genre, weight=weight, source="musicbrainz"))
         db.commit()
     finally:
         db.close()
@@ -23,9 +23,8 @@ def _tags(db_session_factory, track_ids, tags):
 
 @pytest.fixture(scope="module")
 def map_library(client, db_session_factory):
-    from app.models.artist_lastfm_similarity import ArtistLastfmSimilarity
+    from app.models.music_similarity import ArtistSimilarity, TrackSimilarity
     from app.models.track_cooccurrence import TrackCooccurrence
-    from app.models.track_lastfm_similarity import TrackLastfmSimilarity
     from app.services.recommendations.rec_cache import invalidate_library_caches
 
     def act(name, album, n=3):
@@ -42,8 +41,8 @@ def map_library(client, db_session_factory):
     _tags(db_session_factory, pop, [("Pop", 100), ("Dance Pop", 60)])
     db = db_session_factory()
     try:
-        db.add(ArtistLastfmSimilarity(source_artist_name="Map Thrash", source_artist_key="map thrash", similar_artist_name="Map Mute", similar_artist_key="map mute", match_score=0.8))
-        db.add(TrackLastfmSimilarity(source_track_id=thrash[0], similar_track_id=heavy[0], source_track_name="a", source_artist_name="Map Thrash", similar_track_name="b", similar_artist_name="Map Heavy", source_track_key="k1", similar_track_key="k2", match_score=0.9))
+        db.add(ArtistSimilarity(source_artist_name="Map Thrash", source_artist_key="map thrash", similar_artist_name="Map Mute", similar_artist_key="map mute", match_score=0.8, source="listenbrainz"))
+        db.add(TrackSimilarity(source_track_id=thrash[0], similar_track_id=heavy[0], match_score=0.9, source="listenbrainz"))
         db.add(TrackCooccurrence(track_a_id=mute[1], track_b_id=heavy[1], cooccurrence_count=6))
         db.commit()
     finally:
@@ -61,9 +60,9 @@ def map_library(client, db_session_factory):
         ids = thrash + heavy + pop + mute
         for model in (TrackVector, TrackArtist, TrackGenre):
             db.query(model).filter(model.track_id.in_(ids)).delete(synchronize_session=False)
-        db.query(TrackLastfmSimilarity).filter(TrackLastfmSimilarity.source_track_id.in_(ids)).delete(synchronize_session=False)
+        db.query(TrackSimilarity).filter(TrackSimilarity.source_track_id.in_(ids)).delete(synchronize_session=False)
         db.query(TrackCooccurrence).filter(TrackCooccurrence.track_a_id.in_(ids)).delete(synchronize_session=False)
-        db.query(ArtistLastfmSimilarity).filter(ArtistLastfmSimilarity.source_artist_key == "map thrash").delete(synchronize_session=False)
+        db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key == "map thrash").delete(synchronize_session=False)
         db.query(Track).filter(Track.id.in_(ids)).delete(synchronize_session=False)
         db.commit()
     finally:
@@ -92,7 +91,7 @@ def test_the_map_puts_like_with_like_and_places_the_untagged_by_their_neighbours
     # Two metal acts are nearer each other than either is to pop.
     assert _cos(thrash, heavy) > _cos(thrash, pop) + 0.2
     assert _cos(heavy, thrash) > _cos(heavy, pop) + 0.2
-    # The act with no tags sits by the act Last.fm paired it with, not by pop.
+    # The act with no tags sits by the act the catalogue paired it with, not by pop.
     assert _cos(mute, thrash) > _cos(mute, pop)
     # Tracks inherit their artist; every track is placed, unit length.
     for track_id in map_library["all"]:
@@ -113,6 +112,83 @@ def test_the_map_puts_like_with_like_and_places_the_untagged_by_their_neighbours
     # And toward it raises them.
     toward = index.steer(query, more_ids=map_library["heavy"][:1])
     assert all(index.fit(map_library["heavy"], toward)[t] > before[t] for t in map_library["heavy"])
+
+
+def test_a_tracks_own_genres_place_it_not_only_its_artist(client, db_session_factory, map_library):
+    """One artist, a country record and a pop record: each record's tracks
+    sit nearer the acts of their own genre than the other record's do."""
+    from app.models.track import Track
+    from app.models.track_artist import TrackArtist
+    from app.models.track_genre import TrackGenre
+    from app.models.track_vector import TrackVector
+    from app.services.recommendations import vector_map
+
+    def act(name, album, n=3):
+        ids = [_make_track(db_session_factory, f"/map/{name}-{album}-{i}.flac", title=f"{album} {i}", artist=name, album=album, track_number=i + 1) for i in range(n)]
+        _credit(db_session_factory, ids, name)
+        return ids
+
+    country_act = act("Map Country", "Country Map")
+    span_country = act("Map Span", "Span Goes Country")
+    span_pop = act("Map Span", "Span Goes Pop")
+    _tags(db_session_factory, country_act, [("Country", 100), ("Outlaw Country", 70)])
+    _tags(db_session_factory, span_country, [("Country", 100), ("Outlaw Country", 60)])
+    _tags(db_session_factory, span_pop, [("Pop", 100), ("Dance Pop", 60)])
+    made = country_act + span_country + span_pop
+    db = db_session_factory()
+    try:
+        vector_map.rebuild_vector_map(db)
+        index = vector_map.get_vector_index(db)
+        pop_ref = index.vector_of(map_library["pop"][0])
+        country_ref = index.vector_of(country_act[0])
+        on_country, on_pop = index.vector_of(span_country[0]), index.vector_of(span_pop[0])
+        assert all(v is not None for v in (pop_ref, country_ref, on_country, on_pop))
+        assert _cos(on_pop, pop_ref) > _cos(on_country, pop_ref) + 0.1
+        assert _cos(on_country, country_ref) > _cos(on_pop, country_ref) + 0.1
+        # Still one artist: its two records are nearer each other than a pop act is to a country act.
+        assert _cos(on_country, on_pop) > _cos(pop_ref, country_ref)
+    finally:
+        for model in (TrackVector, TrackArtist, TrackGenre):
+            db.query(model).filter(model.track_id.in_(made)).delete(synchronize_session=False)
+        db.query(Track).filter(Track.id.in_(made)).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+        from app.services.recommendations.rec_cache import invalidate_library_caches
+
+        invalidate_library_caches()
+
+
+def test_only_an_artists_nearest_neighbours_enter_the_graph(client, db_session_factory, monkeypatch):
+    from app.models.music_similarity import ArtistSimilarity
+    from app.models.track import Track
+    from app.models.track_artist import TrackArtist
+    from app.services.recommendations import vector_map
+
+    names = ["Cap Seed"] + [f"Cap Near {i}" for i in range(4)]
+    made = []
+    for name in names:
+        ids = [_make_track(db_session_factory, f"/map/{name}.flac", title=name, artist=name, album=name)]
+        _credit(db_session_factory, ids, name)
+        made += ids
+    db = db_session_factory()
+    try:
+        for i in range(4):
+            db.add(ArtistSimilarity(source_artist_name="Cap Seed", source_artist_key="cap seed", similar_artist_name=f"Cap Near {i}", similar_artist_key=f"cap near {i}", match_score=1.0 - i * 0.2, source="listenbrainz"))
+        db.commit()
+        def pairs(cap):
+            monkeypatch.setattr(vector_map, "GRAPH_NEIGHBOURS_PER_ARTIST", cap)
+            *_rest, counts, _tag_space = vector_map.build_artist_vectors(db)
+            return counts["graph_pairs"]
+
+        # Other tests' artists share the table, so compare caps, not totals:
+        # all four of the seed's neighbours against only its two nearest.
+        assert pairs(10) - pairs(2) == 2
+    finally:
+        db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key == "cap seed").delete(synchronize_session=False)
+        db.query(TrackArtist).filter(TrackArtist.track_id.in_(made)).delete(synchronize_session=False)
+        db.query(Track).filter(Track.id.in_(made)).delete(synchronize_session=False)
+        db.commit()
+        db.close()
 
 
 def test_a_rebuild_replaces_the_map_and_the_cache_follows(db_session_factory, map_library):
@@ -169,7 +245,7 @@ def test_the_station_says_near_and_reaches_into_the_map_first():
 
     assert radio._neighbour_reason({"debug": {"retrieval_sources": {"vector": 0.7, "genre": 3}}}, "Map Thrash") == "Near Map Thrash"
     assert radio._neighbour_reason({"debug": {"retrieval_sources": {"vector": 0.2, "genre": 3}, "shared_families": ["rock_alt"]}}, "X") == "Shares rock with X"
-    assert radio._neighbour_reason({"debug": {"retrieval_sources": {"vector": 0.9, "lastfm_track": 2}}}, "X") == "Similar to X"
+    assert radio._neighbour_reason({"debug": {"retrieval_sources": {"vector": 0.9, "similar_track": 2}}}, "X") == "Similar to X"
     assert radio.REACH_NEAR == "near"
 
 

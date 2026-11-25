@@ -31,7 +31,7 @@
 ## What it does
 
 **Your library, understood.** Scans a folder of music, reads its tags, and
-enriches from MusicBrainz and Last.fm where the tags are thin. Artists, albums
+enriches from MusicBrainz and ListenBrainz where the tags are thin. Artists, albums
 and genres are derived rather than demanded, so a messy library still browses
 cleanly.
 
@@ -177,7 +177,9 @@ by name later.
    folder for new files**. **Generate lyrics** is there too, off by default:
    see [Lyrics](docs/lyrics.md) for what it does and what it costs. **Analyse audio** is on by
    default: the server listens to each track so radio can hear what it sounds like; see
-   [Audio analysis](docs/audio-analysis.md). The watcher imports a new file seconds after it
+   [Audio analysis](docs/audio-analysis.md). Genres and similar artists are fetched nightly from
+   MusicBrainz and ListenBrainz with no key and no account; see [Music data](docs/music-data.md).
+   The watcher imports a new file seconds after it
    finishes copying; the nightly scan is the safety net for anything it
    could not see (details in the operating notes).
 
@@ -348,7 +350,7 @@ actually finished, not what is planned.
 
 ### Shipped
 
-**Server** — library scanning with MusicBrainz and Last.fm enrichment,
+**Server** — library scanning with MusicBrainz and ListenBrainz enrichment,
 adaptive HLS streaming, playlists, listening history and recommendations,
 radio stations with feedback, multi-user on Postgres with in-place migration,
 Last.fm scrobbling, device handoff, account-wide themes, Dockerised
@@ -376,7 +378,7 @@ controls on both; CarPlay on iOS and Android Auto on Android.
   in your files — so nothing you do here can damage a library you spent years
   tagging.
 - **Genres you set by hand stay set.** Once a track's genres are edited in
-  Adjacent, the nightly Last.fm enrichment leaves them alone; it only fills in
+  Adjacent, the nightly music-data fetch leaves them alone; it only fills in
   tracks nobody has chosen genres for.
 - **Everything Adjacent creates** — database, uploaded artwork, transcode cache
   — lives in the one data directory you mount. See

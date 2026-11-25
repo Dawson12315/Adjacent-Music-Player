@@ -343,7 +343,7 @@ FAMILY_KEYWORD_RULES = [
 
 
 # Tags that say nothing about how a track sounds. A tagger's "Miscellaneous",
-# a decade, a Last.fm "seen live": left in, each becomes a genre family of
+# a decade, a listener's "seen live": left in, each becomes a genre family of
 # its own, and a seed carrying only that tag is walled off from the rest of
 # the library. Treated as no tag at all.
 NON_GENRE_TAGS = {

@@ -16,9 +16,10 @@ class TrackGenre(Base):
     track_id = Column(Integer, ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False)
     genre = Column(String, nullable=False)
     # How strongly the tag applies (Last.fm's 0–100 count), and where the row
-    # came from: "file" for the scanner, "lastfm" for enrichment, "admin" for
-    # genres set by hand in the track edit, "legacy" for rows written before
-    # any of those was recorded. Both nullable so older installs gain the
+    # came from: "file" for the scanner, "musicbrainz" for the music-data
+    # job, "lastfm" for the enrichment it replaces, "admin" for genres set by
+    # hand in the track edit, "legacy" for rows written before any of those
+    # was recorded. Both nullable so older installs gain the
     # columns at boot; a missing weight reads as "full".
     weight = Column(Integer, nullable=True)
     source = Column(String(16), nullable=True)

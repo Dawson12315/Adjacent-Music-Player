@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.models.artist_lastfm_similarity import ArtistLastfmSimilarity
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
-from app.services.lastfm_artist_matching import build_local_artist_lookup
+from app.services.artist_matching import build_local_artist_lookup
 from app.utils.artist_normalization import normalize_artist_name
 
 

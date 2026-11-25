@@ -35,6 +35,7 @@ from app.models.track_cooccurrence import TrackCooccurrence
 from app.models.track_genre import GENRES_SET_BY_ADMIN, TrackGenre
 from app.models.track_lyrics import TrackLyrics
 from app.models.track_lastfm_similarity import TrackLastfmSimilarity
+from app.models.music_similarity import TrackSimilarity
 from app.models.track_user_stats import TrackUserStats
 from app.models.user import User
 from app.schemas.track import TrackResponse
@@ -2087,6 +2088,7 @@ def purge_tracks(
         synchronize_session=False,
     )
 
+    db.query(TrackSimilarity).delete()
     db.query(TrackLastfmSimilarity).delete()
     db.query(TrackCooccurrence).delete()
     db.query(TrackUserStats).delete()

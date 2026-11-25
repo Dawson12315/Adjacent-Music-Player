@@ -32,6 +32,7 @@ from app.models.track_cooccurrence import TrackCooccurrence
 from app.models.track_genre import TrackGenre
 from app.models.track_lyrics import TrackLyrics
 from app.models.track_lastfm_similarity import TrackLastfmSimilarity
+from app.models.music_similarity import TrackSimilarity
 from app.models.track_user_stats import TrackUserStats
 from app.services.artist_identity import retire_orphan_artists
 from app.services.db_backup import backup_sqlite_database
@@ -267,6 +268,10 @@ def _delete_tracks(db: Session, track_ids: list[int]) -> None:
             },
             synchronize_session=False,
         )
+
+        db.query(TrackSimilarity).filter(
+            TrackSimilarity.source_track_id.in_(chunk) | TrackSimilarity.similar_track_id.in_(chunk)
+        ).delete(synchronize_session=False)
 
         db.query(TrackLastfmSimilarity).filter(
             TrackLastfmSimilarity.source_track_id.in_(chunk)

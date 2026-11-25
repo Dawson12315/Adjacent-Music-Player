@@ -4,7 +4,6 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from app.db import SessionLocal
 from app.models.app_setting import AppSetting
 from app.services.job_locking import release_job_lock, try_acquire_job_lock
-from app.services.lastfm_enrichment_runner import run_lastfm_enrichment_with_lock
 from app.services.maintenance import (
     CleanupRefused,
     LibraryUnavailable,
@@ -68,10 +67,6 @@ def _run_scan_job():
         logger.warning("Scheduled scan skipped: %s", result["reason"])
 
 
-def _run_lastfm_enrichment_job():
-    run_lastfm_enrichment_with_lock()
-
-
 def _run_lyrics_job():
     from app.services.lyrics_runner import enqueue_nightly
 
@@ -116,6 +111,28 @@ def _sync_scheduler_jobs():
             )
         elif existing_audio:
             _scheduler.remove_job(audio_job_id)
+
+        # Genres and neighbours from ListenBrainz and MusicBrainz: on unless
+        # switched off, at the set time or the default (services/music_data.py).
+        from app.services.music_data import DEFAULT_TIME as MUSIC_DATA_DEFAULT_TIME
+
+        music_data_job_id = "scheduled_music_data"
+        existing_music_data = _scheduler.get_job(music_data_job_id)
+        music_data_enabled = settings is None or getattr(settings, "music_data_enabled", True) is not False
+        if music_data_enabled:
+            music_hour, music_minute = ((settings and getattr(settings, "music_data_time", None)) or MUSIC_DATA_DEFAULT_TIME).split(":")
+            _scheduler.add_job(
+                _run_music_data_job,
+                trigger="cron",
+                hour=int(music_hour),
+                minute=int(music_minute),
+                id=music_data_job_id,
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+        elif existing_music_data:
+            _scheduler.remove_job(music_data_job_id)
 
         existing_lyrics = _scheduler.get_job(lyrics_job_id)
         if (
@@ -177,32 +194,45 @@ def _sync_scheduler_jobs():
         elif existing_scan:
             _scheduler.remove_job(scan_job_id)
 
-        if (
-            settings
-            and settings.lastfm_enrichment_enabled
-            and settings.lastfm_enrichment_time
-        ):
-            lastfm_hour, lastfm_minute = settings.lastfm_enrichment_time.split(":")
-            if existing_lastfm_enrichment:
-                _scheduler.remove_job(lastfm_enrichment_job_id)
-
-            _scheduler.add_job(
-                _run_lastfm_enrichment_job,
-                trigger="cron",
-                hour=int(lastfm_hour),
-                minute=int(lastfm_minute),
-                id=lastfm_enrichment_job_id,
-                replace_existing=True,
-                max_instances=1,
-                coalesce=True,
-            )
-        elif existing_lastfm_enrichment:
+        # The Last.fm nightly job is retired: the music-data job above does
+        # its work. A job left scheduled by an earlier version is removed.
+        if existing_lastfm_enrichment:
             _scheduler.remove_job(lastfm_enrichment_job_id)
 
     except Exception as error:
         logger.warning(f"Scheduler sync error: {error}")
     finally:
         db.close()
+
+
+def _run_music_data_job():
+    from app.services.music_data import start_background
+
+    try:
+        start_background()
+    except Exception as error:  # noqa: BLE001
+        logger.warning(f"Scheduled music data error: {error}")
+
+
+def _run_music_data_first_fill():
+    """Once, a few minutes after boot: an install that has never fetched
+    music data (a fresh upgrade) starts now instead of waiting for the night."""
+    from app.services import music_data
+
+    try:
+        enabled, _at = music_data.music_data_settings()
+        if not enabled:
+            return
+        db = SessionLocal()
+        try:
+            wanted = music_data.never_run(db)
+        finally:
+            db.close()
+        if wanted:
+            logger.info("Music data: first fill for this library")
+            music_data.start_background()
+    except Exception as error:  # noqa: BLE001
+        logger.warning(f"Music data first fill error: {error}")
 
 
 def _run_audio_analysis_job():
@@ -306,6 +336,18 @@ def start_scheduler():
         replace_existing=True,
         max_instances=1,
         coalesce=True,
+    )
+
+    # Once per boot, a few minutes in: the first fetch of music data for a
+    # library that has never had one, so an upgrade does not wait for night.
+    from datetime import datetime, timedelta
+
+    _scheduler.add_job(
+        _run_music_data_first_fill,
+        trigger="date",
+        run_date=datetime.now() + timedelta(minutes=5),
+        id="music_data_first_fill",
+        replace_existing=True,
     )
 
     _sync_scheduler_jobs()

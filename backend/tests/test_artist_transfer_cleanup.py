@@ -13,7 +13,7 @@ import os
 import pytest
 
 from app.models.artist_artwork import ArtistArtwork
-from app.models.artist_lastfm_similarity import ArtistLastfmSimilarity
+from app.models.music_similarity import ArtistSimilarity
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
 from app.services.artist_identity import (
@@ -38,7 +38,7 @@ def _picture(db, name, filename):
 
 def _similar(db, source, similar):
     db.add(
-        ArtistLastfmSimilarity(
+        ArtistSimilarity(
             source_artist_name=source, source_artist_key=normalize_artist_name(source),
             similar_artist_name=similar, similar_artist_key=normalize_artist_name(similar), match_score=0.5,
         )
@@ -79,8 +79,8 @@ def cast(client, db_session_factory):
         for name in ("Old Name", "New Name", "Someone Else", "Fresh Name"):
             key = normalize_artist_name(name)
             db.query(ArtistArtwork).filter(ArtistArtwork.artist_key == key).delete(synchronize_session=False)
-            db.query(ArtistLastfmSimilarity).filter(
-                (ArtistLastfmSimilarity.source_artist_key == key) | (ArtistLastfmSimilarity.similar_artist_key == key)
+            db.query(ArtistSimilarity).filter(
+                (ArtistSimilarity.source_artist_key == key) | (ArtistSimilarity.similar_artist_key == key)
             ).delete(synchronize_session=False)
         db.commit()
     finally:
@@ -97,8 +97,8 @@ def _rows(db_session_factory, name):
     try:
         return {
             "artwork": db.query(ArtistArtwork).filter(ArtistArtwork.artist_key == key).first(),
-            "similar": db.query(ArtistLastfmSimilarity)
-            .filter((ArtistLastfmSimilarity.source_artist_key == key) | (ArtistLastfmSimilarity.similar_artist_key == key))
+            "similar": db.query(ArtistSimilarity)
+            .filter((ArtistSimilarity.source_artist_key == key) | (ArtistSimilarity.similar_artist_key == key))
             .count(),
             "tracks": db.query(Track).filter(Track.artist == name).count(),
         }

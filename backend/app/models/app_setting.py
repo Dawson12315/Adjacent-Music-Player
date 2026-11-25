@@ -34,3 +34,8 @@ class AppSetting(Base):
     # the one thing the map cannot get from tags.
     audio_analysis_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
     audio_analysis_time = Column(String, nullable=True)
+    # Genres, similar artists and similar tracks from ListenBrainz and
+    # MusicBrainz (services/music_data.py). On by default: it needs no key
+    # and no account, and it is what radio and the recommender stand on.
+    music_data_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    music_data_time = Column(String, nullable=True)

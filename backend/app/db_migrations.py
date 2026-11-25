@@ -256,6 +256,50 @@ def turn_playlists_newest_first():
         db.close()
 
 
+def carry_similarity_into_neutral_tables():
+    """Copy the similar-artist and similar-track rows Last.fm enrichment
+    gathered into the tables the map and the recommender now read
+    (models/music_similarity.py), once, marked with where they came from.
+
+    Without this an upgrade would leave radio with no neighbours until the
+    first music-data run had finished. The copy only happens while the new
+    tables are empty; the music-data job then replaces these rows artist by
+    artist and track by track as ListenBrainz answers.
+    """
+    tables = set(inspect(engine).get_table_names())
+    if not {"artist_similarity", "track_similarity"} <= tables:
+        return
+    try:
+        with engine.begin() as connection:
+            if "artist_lastfm_similarity" in tables and not connection.execute(text("SELECT 1 FROM artist_similarity LIMIT 1")).first():
+                copied = connection.execute(
+                    text(
+                        "INSERT INTO artist_similarity (source_artist_key, source_artist_name, similar_artist_key, "
+                        "similar_artist_name, match_score, source_mbid, similar_mbid, source, updated_at) "
+                        "SELECT source_artist_key, MAX(source_artist_name), similar_artist_key, MAX(similar_artist_name), "
+                        "MAX(match_score), MAX(source_mbid), MAX(similar_mbid), 'lastfm', CURRENT_TIMESTAMP "
+                        "FROM artist_lastfm_similarity GROUP BY source_artist_key, similar_artist_key"
+                    )
+                ).rowcount
+                if copied:
+                    logger.info("Carried %s similar-artist rows into artist_similarity", copied)
+            if "track_lastfm_similarity" in tables and not connection.execute(text("SELECT 1 FROM track_similarity LIMIT 1")).first():
+                copied = connection.execute(
+                    text(
+                        "INSERT INTO track_similarity (source_track_id, similar_track_id, match_score, source, updated_at) "
+                        "SELECT source_track_id, similar_track_id, MAX(match_score), 'lastfm', CURRENT_TIMESTAMP "
+                        "FROM track_lastfm_similarity "
+                        "WHERE similar_track_id IS NOT NULL AND similar_track_id <> source_track_id "
+                        "AND source_track_id IN (SELECT id FROM tracks) AND similar_track_id IN (SELECT id FROM tracks) "
+                        "GROUP BY source_track_id, similar_track_id"
+                    )
+                ).rowcount
+                if copied:
+                    logger.info("Carried %s similar-track rows into track_similarity", copied)
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not carry the similarity rows over; the music-data job will fill the tables", exc_info=True)
+
+
 def sync_model_indexes():
     """Create any index the models declare that the database lacks.
 

@@ -12,11 +12,11 @@ from app.services.recommendations.retrievers.cooccurrence_retriever import (
 from app.services.recommendations.retrievers.genre_retriever import (
     retrieve_genre_candidates,
 )
-from app.services.recommendations.retrievers.lastfm_artist_retriever import (
-    retrieve_lastfm_artist_candidates,
+from app.services.recommendations.retrievers.similar_artist_retriever import (
+    retrieve_similar_artist_candidates,
 )
-from app.services.recommendations.retrievers.lastfm_track_retriever import (
-    retrieve_lastfm_track_candidates,
+from app.services.recommendations.retrievers.similar_track_retriever import (
+    retrieve_similar_track_candidates,
 )
 from app.services.recommendations.retrievers.recent_additions_retriever import (
     retrieve_recent_addition_candidates,
@@ -27,9 +27,9 @@ from app.services.recommendations.retrievers.vector_retriever import (
 from app.services.recommendations.types import RetrievedCandidate
 
 # How much a press of "refresh" may move a candidate's retrieval total, as a
-# share of it. Four channels (co-occurrence, Last.fm track, behaviour, recent
+# share of it. Four channels (co-occurrence, similar tracks, behaviour, recent
 # additions) return the same rows in the same order on every call, so without
-# this a refresh only ever reshuffled the genre and Last.fm artist channels
+# this a refresh only ever reshuffled the genre and similar-artist channels
 # and the same candidates sat at the top of the pool. Zero when refresh is 0.
 REFRESH_RETRIEVAL_JITTER = 0.15
 # Candidates at least this near the seeds in the map keep a protected seat,
@@ -52,8 +52,8 @@ def merge_retrieved_candidates(*candidate_maps, excluded_track_ids=None):
             for source_name, score in candidate.source_scores.items():
                 merged[track_id].add_score(source_name, score)
 
-    # The channels that take the seeds as a lookup key (co-occurrence, Last.fm
-    # track similarity) cannot be handed an exclusion list without it being
+    # The channels that take the seeds as a lookup key (co-occurrence, similar
+    # tracks) cannot be handed an exclusion list without it being
     # read as more seeds; their answers are filtered here instead.
     if excluded_track_ids:
         for track_id in set(excluded_track_ids):
@@ -128,7 +128,7 @@ def retrieve_candidates(
         exclude_liked=exclude_liked_behavior,
     )
 
-    lastfm_artist_candidates = retrieve_lastfm_artist_candidates(
+    similar_artist_candidates = retrieve_similar_artist_candidates(
         db=db,
         playlist_track_ids=playlist_track_ids,
         playlist_profile=playlist_profile,
@@ -139,7 +139,7 @@ def retrieve_candidates(
         excluded_track_ids=excluded_track_ids,
     )
 
-    lastfm_track_candidates = retrieve_lastfm_track_candidates(
+    similar_track_candidates = retrieve_similar_track_candidates(
         db=db,
         playlist_track_ids=playlist_track_ids,
         limit=min(max(limit, 200), 300),
@@ -165,8 +165,8 @@ def retrieve_candidates(
         genre_candidates,
         cooccurrence_candidates,
         behavior_candidates,
-        lastfm_artist_candidates,
-        lastfm_track_candidates,
+        similar_artist_candidates,
+        similar_track_candidates,
         recent_candidates,
         sound_candidates,
         words_candidates,
@@ -190,10 +190,10 @@ def retrieve_candidates(
 
     sorted_candidates = sorted(merged.items(), key=trim_key, reverse=True)
 
-    protected_lastfm_track = [
+    protected_similar_track = [
         item
         for item in sorted_candidates
-        if "lastfm_track" in item[1].source_scores
+        if "similar_track" in item[1].source_scores
     ][:100]
 
     # The map's own nearest hundred always reach the ranking; a retrieval
@@ -204,10 +204,10 @@ def retrieve_candidates(
         reverse=True,
     )[:VECTOR_PROTECTED_SEATS]
 
-    protected_lastfm = [
+    protected_similar_artist = [
         item
         for item in sorted_candidates
-        if "lastfm_artist" in item[1].source_scores
+        if "similar_artist" in item[1].source_scores
     ][:100]
 
     protected_behavior = [
@@ -220,9 +220,9 @@ def retrieve_candidates(
     seen_track_ids = set()
 
     for track_id, candidate in (
-        protected_lastfm_track
+        protected_similar_track
         + protected_vector
-        + protected_lastfm
+        + protected_similar_artist
         + protected_behavior
         + sorted_candidates
     ):

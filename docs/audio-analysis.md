@@ -3,7 +3,8 @@
 [← Back to the README](../README.md)
 
 Adjacent's radio and recommendations place every track on a map built from
-genre tags, Last.fm's similar-artist graph and what gets played together.
+genre tags, the similar-artist graph ([music data](music-data.md)) and what
+gets played together.
 That map knows who made a track and what people call it. It does not know
 what the track sounds like, so a quiet ballad and a loud single by the same
 artist used to sit on top of each other, and a station seeded from a Spanish

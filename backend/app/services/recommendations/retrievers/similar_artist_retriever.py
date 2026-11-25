@@ -3,11 +3,11 @@ import random
 
 from sqlalchemy.orm import Session
 
-from app.models.artist_lastfm_similarity import ArtistLastfmSimilarity
+from app.models.music_similarity import ArtistSimilarity
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
 from app.models.track_user_stats import TrackUserStats
-from app.services.lastfm_artist_matching import build_local_artist_lookup
+from app.services.artist_matching import build_local_artist_lookup
 from app.services.recommendations.rec_cache import get_or_build
 from app.services.recommendations.types import RetrievedCandidate
 from app.utils.artist_normalization import normalize_artist_name
@@ -44,7 +44,7 @@ def get_cached_artist_track_map(db: Session) -> dict[str, list[int]]:
     return get_or_build("artist_track_map", build)
 
 
-def retrieve_lastfm_artist_candidates(
+def retrieve_similar_artist_candidates(
     db: Session,
     playlist_track_ids: list[int],
     playlist_profile: dict,
@@ -82,8 +82,8 @@ def retrieve_lastfm_artist_candidates(
         return candidates
 
     similarity_rows = (
-        db.query(ArtistLastfmSimilarity)
-        .filter(ArtistLastfmSimilarity.source_artist_key.in_(seed_artist_keys))
+        db.query(ArtistSimilarity)
+        .filter(ArtistSimilarity.source_artist_key.in_(seed_artist_keys))
         .all()
     )
 
@@ -93,7 +93,7 @@ def retrieve_lastfm_artist_candidates(
     local_artist_lookup = get_cached_local_artist_lookup(db)
     artist_to_track_ids = get_cached_artist_track_map(db)
     excluded_ids = set(playlist_track_ids) | set(excluded_track_ids or [])
-    rng = random.Random(f"lastfm_artist:{playlist_id}:{refresh}")
+    rng = random.Random(f"similar_artist:{playlist_id}:{refresh}")
 
     # Which of a similar artist's tracks to surface: the ones the user
     # actually plays and finishes, not a random pick. Unplayed tracks still
@@ -163,7 +163,7 @@ def retrieve_lastfm_artist_candidates(
                     track_id,
                     RetrievedCandidate(track_id=track_id),
                 )
-                candidate.add_score("lastfm_artist", float(retrieval_score))
+                candidate.add_score("similar_artist", float(retrieval_score))
 
                 if len(candidates) >= limit:
                     break

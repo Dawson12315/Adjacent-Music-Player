@@ -1,0 +1,425 @@
+"""Music data: genres, similar artists and similar tracks from ListenBrainz
+and MusicBrainz, with the service itself replaced by canned answers."""
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from tests.test_pass_p import _make_track
+
+PREFIX = "/music-data/"
+
+
+@pytest.fixture()
+def admin(client):
+    client.post("/api/auth/setup-admin", json={"username": "admin", "password": "test-password-1"})
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "test-password-1"}).status_code == 200
+    return client
+
+
+@pytest.fixture(autouse=True)
+def _tidy(client, db_session_factory):
+    # `client` first: the app's startup creates the tables this module writes to.
+    yield
+    from app.models.music_similarity import ArtistLookup, ArtistSimilarity, TrackSimilarity
+    from app.models.track import Track
+    from app.models.track_artist import TrackArtist
+    from app.models.track_genre import TrackGenre
+
+    db = db_session_factory()
+    try:
+        ids = [row.id for row in db.query(Track.id).filter(Track.file_path.like(f"{PREFIX}%"))]
+        if ids:
+            db.query(TrackSimilarity).filter(TrackSimilarity.source_track_id.in_(ids) | TrackSimilarity.similar_track_id.in_(ids)).delete(synchronize_session=False)
+            db.query(TrackGenre).filter(TrackGenre.track_id.in_(ids)).delete(synchronize_session=False)
+            db.query(TrackArtist).filter(TrackArtist.track_id.in_(ids)).delete(synchronize_session=False)
+            db.query(Track).filter(Track.id.in_(ids)).delete(synchronize_session=False)
+        db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key.like("md %")).delete(synchronize_session=False)
+        db.query(ArtistLookup).filter(ArtistLookup.artist_key.like("md %")).delete(synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _tag(name, count, genre=True):
+    return {"tag": name, "count": count, "genre": genre}
+
+
+def _genre_rows(db_session_factory, track_id):
+    from app.models.track_genre import TrackGenre
+
+    db = db_session_factory()
+    try:
+        return {row.genre: (row.source, row.weight) for row in db.query(TrackGenre).filter(TrackGenre.track_id == track_id)}
+    finally:
+        db.close()
+
+
+def _ok(data):
+    from app.services.listenbrainz import Result
+
+    return Result(True, data=data)
+
+
+# ----------------------------------------------------------------- the genres
+
+
+def test_a_songs_own_genres_come_first_and_the_artists_only_when_thin():
+    from app.services.music_data import genres_from_tags
+
+    rich = genres_from_tags(
+        {
+            "recording": [_tag("thrash metal", 4), _tag("seen live", 9, genre=False)],
+            "release_group": [_tag("heavy metal", 6), _tag("thrash metal", 3), _tag("speed metal", 2)],
+            "artist": [_tag("rock", 20), _tag("hard rock", 10)],
+        }
+    )
+    names = [name for name, _weight in rich]
+    assert names[0] == "Thrash Metal"  # the song's own tag, full weight
+    assert set(names) == {"Thrash Metal", "Heavy Metal", "Speed Metal"}  # three specific: the artist's are not needed
+    assert "Seen Live" not in names  # not a genre in MusicBrainz's list
+    assert dict(rich)["Thrash Metal"] == 100 and dict(rich)["Heavy Metal"] == 90
+
+    thin = genres_from_tags({"recording": [], "release_group": [_tag("country", 2)], "artist": [_tag("outlaw country", 5), _tag("country", 9)]})
+    assert [name for name, _weight in thin] == ["Country", "Outlaw Country"]
+    assert dict(thin)["Country"] == 90  # the album's vote outranks the artist's
+
+    assert genres_from_tags({"recording": [_tag("rock", 0)], "release_group": [], "artist": []}) == []
+
+
+def test_fetched_genres_replace_lastfms_and_leave_the_files_and_hand_set_ones(client, db_session_factory, monkeypatch):
+    from app.models.music_similarity import ArtistLookup
+    from app.models.track import Track
+    from app.models.track_artist import TrackArtist
+    from app.models.track_genre import TrackGenre
+    from app.services import music_data
+
+    plain = _make_track(db_session_factory, f"{PREFIX}plain.mp3", title="Plain", artist="MD Alpha", musicbrainz_recording_id="md-rec-1", raw_genre="Rock", genre="Rock", lastfm_tags_enriched=True)
+    hand = _make_track(db_session_factory, f"{PREFIX}hand.mp3", title="Hand", artist="MD Alpha", musicbrainz_recording_id="md-rec-2", genres_set_by="admin")
+    old_edit = _make_track(db_session_factory, f"{PREFIX}old-edit.mp3", title="Old edit", artist="MD Alpha", musicbrainz_recording_id="md-rec-3")
+    unknown = _make_track(db_session_factory, f"{PREFIX}unknown.mp3", title="Unknown", artist="MD Beta", musicbrainz_recording_id="md-rec-4")
+    split = _make_track(db_session_factory, f"{PREFIX}split.mp3", title="Split", artist="MD Alpha", musicbrainz_recording_id="md-rec-7", raw_genre="Rock & Roll")
+    alias_a = _make_track(db_session_factory, f"{PREFIX}alias-a.mp3", title="Alias A", artist="MD Gamma", musicbrainz_recording_id="md-rec-5")
+    alias_b = _make_track(db_session_factory, f"{PREFIX}alias-b.mp3", title="Alias B", artist="MD Gamma", musicbrainz_recording_id="md-rec-6")
+    db = db_session_factory()
+    db.add_all(
+        [
+            TrackGenre(track_id=plain, genre="Rock"),  # from before sources were recorded: the file's
+            TrackGenre(track_id=plain, genre="Seen Live Era", source="lastfm", weight=40),
+            TrackGenre(track_id=plain, genre="Old Tag", source="legacy"),
+            TrackGenre(track_id=hand, genre="Country", source="admin"),
+            TrackGenre(track_id=old_edit, genre="Folk"),  # an edit from before edits were marked
+            TrackGenre(track_id=split, genre="Rock"),  # an older reading of the file's "Rock & Roll": pieces, not an edit
+            TrackGenre(track_id=split, genre="Roll"),
+        ]
+        + [TrackArtist(track_id=track_id, artist_name=name, position=0) for track_id, name in ((plain, "MD Alpha"), (hand, "MD Alpha"), (old_edit, "MD Alpha"), (split, "MD Alpha"), (alias_a, "MD Gamma"), (alias_b, "MD Gamma"))]
+    )
+    db.commit()
+    db.close()
+
+    metal = {"recording": [_tag("thrash metal", 3)], "release_group": [_tag("heavy metal", 2), _tag("rock", 1)], "artist": []}
+    answers = {
+        "md-rec-1": {"artists": [{"mbid": "md-art-alpha", "name": "MD Alpha"}], "tags": metal},
+        "md-rec-2": {"artists": [{"mbid": "md-art-alpha", "name": "MD Alpha"}], "tags": metal},
+        "md-rec-3": {"artists": [{"mbid": "md-art-alpha", "name": "MD Alpha"}], "tags": metal},
+        "md-rec-7": {"artists": [{"mbid": "md-art-alpha", "name": "MD Alpha"}], "tags": metal},
+        # md-rec-4: the catalogue does not know this recording
+        "md-rec-5": {"artists": [{"mbid": "md-art-gamma", "name": "Gamma, the MD"}], "tags": {}},
+        "md-rec-6": {"artists": [{"mbid": "md-art-gamma", "name": "Gamma, the MD"}], "tags": {}},
+    }
+    monkeypatch.setattr(music_data.listenbrainz, "recording_metadata", lambda mbids: _ok({m: answers[m] for m in mbids if m in answers}))
+    monkeypatch.setattr(music_data.listenbrainz, "recording_popularity", lambda mbids: _ok({"md-rec-1": 5000}))
+
+    db = db_session_factory()
+    try:
+        summary = music_data.refresh_genres(db)
+    finally:
+        db.close()
+    assert summary["stopped"] is None and summary["tracks_given_genres"] >= 1
+
+    # Last.fm's and the unexplained row are gone; the file's stays, labelled.
+    assert _genre_rows(db_session_factory, plain) == {"Rock": ("file", None), "Thrash Metal": ("musicbrainz", 100), "Heavy Metal": ("musicbrainz", 90)}
+    # Hand-set: untouched.
+    assert _genre_rows(db_session_factory, hand) == {"Country": ("admin", None)}
+    # Pieces of the file's own tag are the file's, not an edit: kept, and the fetched genres join them.
+    assert _genre_rows(db_session_factory, split) == {"Rock": ("file", None), "Roll": ("file", None), "Thrash Metal": ("musicbrainz", 100), "Heavy Metal": ("musicbrainz", 90)}
+    # An old edit on a track enrichment never wrote to: recognised and kept.
+    assert _genre_rows(db_session_factory, old_edit) == {"Folk": ("admin", None)}
+
+    db = db_session_factory()
+    try:
+        tracks = {t.id: t for t in db.query(Track).filter(Track.id.in_([plain, hand, old_edit, unknown]))}
+        assert all(t.music_data_checked_at is not None for t in tracks.values())  # asked, known or not
+        assert tracks[plain].listen_count == 5000 and tracks[unknown].listen_count is None
+        assert tracks[old_edit].genres_set_by == "admin"
+        # A matching name identifies the artist at once; a differing name on
+        # a one-artist track needs two tracks to agree.
+        assert db.get(ArtistLookup, "md alpha").mbid == "md-art-alpha"
+        assert db.get(ArtistLookup, "md gamma").mbid == "md-art-gamma"
+        assert db.get(ArtistLookup, "md beta") is None
+    finally:
+        db.close()
+
+    # Asked recently: not asked again.
+    asked: list = []
+    monkeypatch.setattr(music_data.listenbrainz, "recording_metadata", lambda mbids: (asked.extend(mbids), _ok({}))[1])
+    db = db_session_factory()
+    try:
+        music_data.refresh_genres(db)
+    finally:
+        db.close()
+    assert not [m for m in asked if m.startswith("md-rec-")]
+
+
+# --------------------------------------------------------------- the artists
+
+
+def test_an_artists_neighbours_replace_what_was_there_and_an_empty_answer_does_not(client, db_session_factory, monkeypatch):
+    from app.models.music_similarity import ArtistLookup, ArtistSimilarity
+    from app.services import music_data
+
+    db = db_session_factory()
+    db.add_all(
+        [
+            ArtistLookup(artist_key="md one", artist_name="MD One", mbid="md-a-1"),
+            ArtistLookup(artist_key="md two", artist_name="MD Two", mbid="md-a-2"),
+            ArtistLookup(artist_key="md fresh", artist_name="MD Fresh", mbid="md-a-3", similar_checked_at=datetime.utcnow()),
+            ArtistSimilarity(source_artist_key="md one", source_artist_name="MD One", similar_artist_key="md stale", similar_artist_name="MD Stale", match_score=0.9, source="lastfm"),
+            ArtistSimilarity(source_artist_key="md two", source_artist_name="MD Two", similar_artist_key="md kept", similar_artist_name="MD Kept", match_score=0.8, source="lastfm"),
+        ]
+    )
+    db.commit()
+    db.close()
+
+    asked: list[str] = []
+
+    def fake(mbid):
+        asked.append(mbid)
+        if mbid == "md-a-1":
+            return _ok([{"mbid": "n1", "name": "MD Near", "score": 1.0}, {"mbid": "n2", "name": "MD Far", "score": 0.2}, {"mbid": "md-a-1", "name": "MD One", "score": 0.1}])
+        return _ok([])
+
+    monkeypatch.setattr(music_data.listenbrainz, "similar_artists", fake)
+    db = db_session_factory()
+    try:
+        summary = music_data.refresh_similar_artists(db)
+        rows = {(r.source_artist_key, r.similar_artist_key): (r.source, r.match_score) for r in db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key.like("md %"))}
+        lookups = {r.artist_key: r for r in db.query(ArtistLookup).filter(ArtistLookup.artist_key.like("md %"))}
+        assert "md-a-3" not in asked  # asked recently
+        assert rows == {
+            ("md one", "md near"): ("listenbrainz", 1.0),
+            ("md one", "md far"): ("listenbrainz", 0.2),
+            ("md two", "md kept"): ("lastfm", 0.8),  # nothing came back: what was there stays
+        }
+        assert lookups["md one"].similar_count == 2 and lookups["md two"].similar_count == 0
+        assert lookups["md one"].similar_checked_at and lookups["md two"].similar_checked_at
+        assert summary["artists_asked"] >= 2 and summary["artists_with_neighbours"] >= 1
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------- the tracks
+
+
+def test_similar_tracks_are_matched_to_the_library_by_id_or_by_name(client, db_session_factory, monkeypatch):
+    from app.models.music_similarity import TrackSimilarity
+    from app.models.track import Track
+    from app.services import music_data
+
+    seed = _make_track(db_session_factory, f"{PREFIX}seed.mp3", title="Seed", artist="MD Seed", musicbrainz_recording_id="md-s-1", listen_count=9000)
+    by_id = _make_track(db_session_factory, f"{PREFIX}by-id.mp3", title="By Id", artist="MD Other", musicbrainz_recording_id="md-s-2")
+    by_name = _make_track(db_session_factory, f"{PREFIX}by-name.mp3", title="By Name", artist="MD Other", musicbrainz_recording_id="md-s-3")
+    quiet = _make_track(db_session_factory, f"{PREFIX}quiet.mp3", title="Quiet", artist="MD Seed", musicbrainz_recording_id="md-s-4", listen_count=3)
+    asked: list[str] = []
+
+    def fake(mbids):
+        asked.extend(mbids)
+        return _ok(
+            {
+                "md-s-1": [
+                    {"mbid": "md-s-2", "name": "By Id (single version)", "artist": "MD Other", "score": 1.0},
+                    {"mbid": "another-version-of-it", "name": "By Name", "artist": "MD Other", "score": 0.5},
+                    {"mbid": "not-in-the-library", "name": "Elsewhere", "artist": "Nobody", "score": 0.4},
+                ]
+            }
+        )
+
+    monkeypatch.setattr(music_data.listenbrainz, "similar_recordings", fake)
+    db = db_session_factory()
+    try:
+        summary = music_data.refresh_similar_tracks(db)
+        pairs = {r.similar_track_id: (r.match_score, r.source) for r in db.query(TrackSimilarity).filter(TrackSimilarity.source_track_id == seed)}
+        assert pairs == {by_id: (1.0, "listenbrainz"), by_name: (0.5, "listenbrainz")}
+        assert "md-s-4" not in asked  # too few plays counted for the catalogue to have anything
+        assert db.get(Track, seed).similar_checked_at is not None and db.get(Track, quiet).similar_checked_at is None
+        assert summary["tracks_with_neighbours"] >= 1
+    finally:
+        db.close()
+
+
+# ------------------------------------------------------------ the client itself
+
+
+class _Response:
+    def __init__(self, payload, status=200, headers=None):
+        self._payload, self.status_code, self.headers = payload, status, headers or {}
+
+    def json(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+@pytest.fixture()
+def lb(monkeypatch):
+    from app.services import listenbrainz
+
+    monkeypatch.setattr(listenbrainz, "MIN_REQUEST_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(listenbrainz.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(listenbrainz, "_next_allowed_at", 0.0)
+    return listenbrainz
+
+
+def test_the_client_reads_tags_artists_and_plays(lb, monkeypatch):
+    sent = []
+
+    def fake(method, url, json=None, params=None, timeout=None):
+        sent.append((method, url, json))
+        if url.endswith("/metadata/recording/"):
+            return _Response(
+                {
+                    "r1": {
+                        "artist": {"artists": [{"artist_mbid": "a1", "name": "Somebody"}]},
+                        "tag": {
+                            "recording": [{"tag": "trip hop", "count": 3, "genre_mbid": "g1"}],
+                            "release_group": [{"tag": "favourites", "count": 2}],
+                            "artist": [{"tag": "electronic", "count": 7, "genre_mbid": "g2", "artist_mbid": "a1"}],
+                        },
+                    }
+                }
+            )
+        return _Response([{"recording_mbid": "r1", "total_listen_count": 1234}, {"recording_mbid": "r2", "total_listen_count": None}])
+
+    monkeypatch.setattr(lb._session, "request", fake)
+    meta = lb.recording_metadata(["r1", "r1", "", "r2"])
+    assert meta.ok and sent[0][2]["recording_mbids"] == ["r1", "r2"]  # cleaned and de-duplicated
+    assert meta.data["r1"]["artists"] == [{"mbid": "a1", "name": "Somebody"}]
+    assert meta.data["r1"]["tags"]["recording"] == [{"tag": "trip hop", "count": 3, "genre": True}]
+    assert meta.data["r1"]["tags"]["release_group"] == [{"tag": "favourites", "count": 2, "genre": False}]
+    assert lb.recording_popularity(["r1", "r2"]).data == {"r1": 1234}
+
+
+def test_similar_artists_are_scored_within_the_list_and_fall_back_when_the_dataset_is_away(lb, monkeypatch):
+    def labs(method, url, json=None, params=None, timeout=None):
+        return _Response([
+            {"artist_mbid": "seed", "name": "Seed", "score": 99999},
+            {"artist_mbid": "far", "name": "Far", "score": 100},
+            {"artist_mbid": "near", "name": "Near", "score": 10000},
+        ])
+
+    monkeypatch.setattr(lb._session, "request", labs)
+    result = lb.similar_artists("seed")
+    assert [(row["name"], row["score"]) for row in result.data] == [("Near", 1.0), ("Far", 0.1)]
+
+    def labs_gone(method, url, json=None, params=None, timeout=None):
+        if "labs" in url:
+            return _Response({}, status=404)
+        return _Response({"x1": [{"similar_artist_name": "Fallback One"}], "seed": [{"similar_artist_name": "Seed"}]})
+
+    monkeypatch.setattr(lb._session, "request", labs_gone)
+    assert lb.similar_artists("seed").data == [{"mbid": "x1", "name": "Fallback One", "score": 0.6}]
+
+
+def test_similar_recordings_are_grouped_by_their_seed(lb, monkeypatch):
+    rows = [
+        {"reference_mbid": "s1", "recording_mbid": "x", "recording_name": "X", "artist_credit_name": "A", "score": 4},
+        {"reference_mbid": "s1", "recording_mbid": "y", "recording_name": "Y", "artist_credit_name": "B", "score": 16},
+        {"reference_mbid": "s2", "recording_mbid": "z", "recording_name": "Z", "artist_credit_name": "C", "score": 8},
+        {"reference_mbid": "s2", "recording_mbid": "s2", "recording_name": "Self", "artist_credit_name": "C", "score": 80},
+    ]
+    monkeypatch.setattr(lb._session, "request", lambda *a, **k: _Response(rows))
+    data = lb.similar_recordings(["s1", "s2"]).data
+    assert data["s1"] == [{"mbid": "y", "name": "Y", "score": 1.0, "artist": "B"}, {"mbid": "x", "name": "X", "score": 0.5, "artist": "A"}]
+    assert [row["mbid"] for row in data["s2"]] == ["z"]
+
+
+def test_the_client_backs_off_when_asked_to_and_never_raises(lb, monkeypatch):
+    import requests
+
+    calls = []
+    monkeypatch.setattr(lb._session, "request", lambda *a, **k: (calls.append(1), _Response({}, status=429, headers={"X-RateLimit-Reset-In": "2"}))[1])
+    result = lb.recording_popularity(["r1"])
+    assert not result.ok and result.rate_limited and len(calls) == lb.RATE_LIMIT_RETRIES + 1
+
+    def broken(*a, **k):
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(lb._session, "request", broken)
+    result = lb.recording_metadata(["r1"])
+    assert not result.ok and not result.rate_limited and result.error.startswith("network")
+    monkeypatch.setattr(lb._session, "request", lambda *a, **k: _Response({}, status=503))
+    assert lb.similar_recordings(["r1"]).error == "server: 503"
+
+
+# ------------------------------------------------------- settings and routes
+
+
+def test_the_job_is_on_by_default_and_the_card_can_read_and_switch_it(admin, monkeypatch):
+    from app.services import music_data
+
+    body = admin.get("/api/settings").json()
+    assert body["music_data_enabled"] is True and body["music_data_time"] == "02:00"
+
+    status = admin.get("/api/music-data/status")
+    assert status.status_code == 200
+    payload = status.json()
+    assert payload["job"]["enabled"] is True and payload["job"]["is_running"] is False
+    assert {"tracks", "tracks_with_id", "tracks_asked", "artists_identified", "tracks_with_similar_tracks"} <= set(payload)
+
+    started = []
+    monkeypatch.setattr(music_data, "start_background", lambda *a, **k: (started.append(1), True)[1])
+    assert admin.post("/api/music-data/run").status_code == 202 and started
+
+    # An older client's save leaves the switch out, and must not turn it off.
+    kept = {key: body[key] for key in ("cleanup_enabled", "cleanup_time", "scan_enabled", "scan_time")}
+    assert admin.put("/api/settings", json=kept).json()["music_data_enabled"] is True
+    off = admin.put("/api/settings", json={**kept, "music_data_enabled": False, "music_data_time": "01:30"}).json()
+    assert off["music_data_enabled"] is False and off["music_data_time"] == "01:30"
+    assert admin.post("/api/music-data/run").status_code == 409
+    assert admin.put("/api/settings", json={**kept, "music_data_enabled": True, "music_data_time": ""}).json()["music_data_time"] == "02:00"
+
+    health = admin.get("/api/health").json()
+    assert health["api_version"] >= 19 and "music-data" in health["capabilities"]
+
+
+def test_existing_similarity_rows_are_carried_into_the_neutral_tables_once(client, db_session_factory):
+    from app.db_migrations import carry_similarity_into_neutral_tables
+    from app.models.artist_lastfm_similarity import ArtistLastfmSimilarity
+    from app.models.music_similarity import ArtistSimilarity, TrackSimilarity
+    from app.models.track_lastfm_similarity import TrackLastfmSimilarity
+
+    a = _make_track(db_session_factory, f"{PREFIX}carry-a.mp3", title="Carry A", artist="MD Carry")
+    b = _make_track(db_session_factory, f"{PREFIX}carry-b.mp3", title="Carry B", artist="MD Carry")
+    db = db_session_factory()
+    try:
+        if db.query(ArtistSimilarity).first() or db.query(TrackSimilarity).first():
+            pytest.skip("another test left rows in the neutral tables")
+        db.add_all(
+            [
+                ArtistLastfmSimilarity(source_artist_name="MD Carry", source_artist_key="md carry", similar_artist_name="MD Friend", similar_artist_key="md friend", match_score=0.7),
+                TrackLastfmSimilarity(source_track_id=a, similar_track_id=b, source_track_name="Carry A", source_artist_name="MD Carry", similar_track_name="Carry B", similar_artist_name="MD Carry", source_track_key="md carry::carry a", similar_track_key="md carry::carry b", match_score=0.6),
+                TrackLastfmSimilarity(source_track_id=a, similar_track_id=None, source_track_name="Carry A", source_artist_name="MD Carry", similar_track_name="Gone", similar_artist_name="Nobody", source_track_key="md carry::carry a", similar_track_key="nobody::gone", match_score=0.9),
+            ]
+        )
+        db.commit()
+        carry_similarity_into_neutral_tables()
+        carry_similarity_into_neutral_tables()  # a second boot copies nothing more
+        artists = [(r.similar_artist_key, r.source, r.match_score) for r in db.query(ArtistSimilarity).filter(ArtistSimilarity.source_artist_key == "md carry")]
+        tracks = [(r.similar_track_id, r.source, r.match_score) for r in db.query(TrackSimilarity).filter(TrackSimilarity.source_track_id == a)]
+        assert artists == [("md friend", "lastfm", 0.7)]
+        assert tracks == [(b, "lastfm", 0.6)]  # only the pair whose other end is in the library
+    finally:
+        db.query(TrackLastfmSimilarity).filter(TrackLastfmSimilarity.source_track_id == a).delete(synchronize_session=False)
+        db.query(ArtistLastfmSimilarity).filter(ArtistLastfmSimilarity.source_artist_key == "md carry").delete(synchronize_session=False)
+        db.commit()
+        db.close()

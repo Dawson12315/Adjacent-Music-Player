@@ -5,19 +5,21 @@ genre family — thirteen buckets, the median artist in a bucket of ninety.
 This gives each artist a vector built from what the library already holds:
 
   * its tags, weighted (TF-IDF over the normalised genre tags of its tracks),
-  * Last.fm's similar-artist graph, where both ends are in the library,
+  * the similar-artist graph (models/music_similarity.py), where both ends
+    are in the library,
   * co-listening, aggregated from track co-occurrence to artists,
 
 reduced to a few dozen dimensions with a randomised SVD. Tracks inherit
-their credited artists' position, lean a little toward their album, then
-move toward the tracks Last.fm and co-listening say they are near. Albums
-are the mean of their tracks when asked.
+their credited artists' position, lean a little toward their album and
+toward where their own genres sit, then move toward the tracks the
+catalogue and co-listening say they are near. Albums are the mean of their
+tracks when asked.
 
 Everything is numpy; no index structure is needed. Nearest neighbours by a
 dot product over the whole library is under ten milliseconds at 36k tracks
 and stays under a second to several hundred thousand. The matrix lives in
 the process cache (36k × 48 float32 ≈ 7 MB) and is rebuilt nightly, after
-a scan, and after a Last.fm run. Listening votes do not build the map (see
+a scan, and after a music-data run. Listening votes do not build the map (see
 the report): they steer the query (`VectorIndex.steer`) and, in pass 03,
 bend one listener's copy of it.
 """
@@ -37,12 +39,11 @@ from sqlalchemy import insert
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
-from app.models.artist_lastfm_similarity import ArtistLastfmSimilarity
+from app.models.music_similarity import ArtistSimilarity, TrackSimilarity
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
 from app.models.track_cooccurrence import TrackCooccurrence
 from app.models.track_genre import TrackGenre
-from app.models.track_lastfm_similarity import TrackLastfmSimilarity
 from app.models.track_audio_profile import TrackAudioProfile, TrackFeatureVector
 from app.models.track_lyrics import TrackLyrics
 from app.models.track_vector import ArtistVector, TrackVector
@@ -76,15 +77,28 @@ BLOCK_KINDS = ("sound", "words")
 STATION_SHARES = {"map": 0.60, "sound": 0.25, "words": 0.15}
 # A tag row with no weight (the scanner's, or a legacy row) counts as full.
 DEFAULT_TAG_WEIGHT = 100.0
-# Block weights: tags, the Last.fm artist graph, co-listening.
+# Block weights: tags, the similar-artist graph, co-listening. A graph row
+# is spread over an artist's neighbours and its own column, so it is short
+# beside a unit-length tag row; the weight makes up for that.
 TAG_BLOCK = 1.0
-LASTFM_BLOCK = 1.0
+GRAPH_BLOCK = 4.0
 COLISTEN_BLOCK = 0.6
-# How a track leaves its artist's position: toward its album, toward what
-# Last.fm says is similar, toward what is played around it.
+# How many of an artist's nearest in-library neighbours the graph keeps.
+GRAPH_NEIGHBOURS_PER_ARTIST = 8
+# How a track leaves its artist's position: toward its album, toward where
+# its own genres sit, toward the tracks it is similar to, toward what is
+# played around it.
 ALBUM_PULL = 0.25
-LASTFM_TRACK_PULL = 0.35
+TAG_TRACK_PULL = 1.0
+SIMILAR_TRACK_PULL = 0.7
 COLISTEN_TRACK_PULL = 0.25
+# These four (graph weight and width, genre pull, similar-track pull) were
+# set by measurement on a 36,000-track library, November 2026: how many of
+# the track pairs a second, unrelated catalogue lists as similar end up among
+# each other's nearest neighbours, and how many of this catalogue's own
+# artist links, hidden from the build, the map still predicts. A wider graph
+# drifts toward whoever is popular; a heavier one stops predicting the links
+# it was not shown.
 INSERT_CHUNK = 5000
 CACHE_KEY = "vector_map"
 CACHE_TTL_SECONDS = 24 * 60 * 60
@@ -141,7 +155,7 @@ def _symmetric_edges(pairs: dict[tuple[int, int], float], n: int) -> _Edges:
     the row, each row scaled to sum to one.
 
     Used as features, a bare adjacency row only resembles rows with the
-    *same* neighbours — two artists Last.fm pairs directly would share no
+    *same* neighbours — two artists the catalogue pairs directly would share no
     column at all. The self-loop puts each artist in its own column, so a
     neighbour's row overlaps it there. Rows are normalised so a well-
     connected artist is not louder than a sparsely connected one; artists
@@ -190,8 +204,23 @@ def _track_artist_keys(db: Session) -> dict[int, list[str]]:
     return out
 
 
-def build_artist_vectors(db: Session, dimensions: int = DIMENSIONS) -> tuple[list[str], dict[str, str], np.ndarray, dict]:
-    """Artist keys, display names, the (n × k) unit-row matrix, and counts."""
+@dataclass
+class _TagSpace:
+    """Where each tag sits on the map: the weighted centre of the artists
+    that carry it. Lets a track be placed by its own genres."""
+
+    index: dict[str, int]
+    vectors: np.ndarray  # tags × k, unit rows (zero for a tag no placed artist carries)
+    idf: np.ndarray  # tags
+
+    @classmethod
+    def empty(cls) -> "_TagSpace":
+        return cls({}, np.zeros((0, 0), dtype=np.float32), np.zeros(0, dtype=np.float32))
+
+
+def build_artist_vectors(db: Session, dimensions: int = DIMENSIONS) -> tuple[list[str], dict[str, str], np.ndarray, dict, _TagSpace]:
+    """Artist keys, display names, the (n × k) unit-row matrix, counts, and
+    where each tag sits among them."""
     artist_keys_of = _track_artist_keys(db)
     names: dict[str, str] = {}
     for track_id, artist in db.query(Track.id, Track.artist):
@@ -205,7 +234,7 @@ def build_artist_vectors(db: Session, dimensions: int = DIMENSIONS) -> tuple[lis
     index = {key: i for i, key in enumerate(artists)}
     n = len(artists)
     if n < 2:
-        return artists, names, np.zeros((n, 0), dtype=np.float32), {"artists": n, "tags": 0, "lastfm_pairs": 0, "colisten_pairs": 0}
+        return artists, names, np.zeros((n, 0), dtype=np.float32), {"artists": n, "tags": 0, "graph_pairs": 0, "colisten_pairs": 0}, _TagSpace.empty()
 
     # Tags: weight per (artist, tag), from every credited track.
     tag_weight: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -223,6 +252,7 @@ def build_artist_vectors(db: Session, dimensions: int = DIMENSIONS) -> tuple[lis
     kept_tags = sorted((tag for tag, count in df.items() if count >= TAG_MIN_ARTISTS), key=lambda t: (-df[t], t))[:TAG_MAX]
     tag_index = {tag: j for j, tag in enumerate(kept_tags)}
     t = len(kept_tags)
+    idf = np.asarray([math.log(n / df[tag]) for tag in kept_tags], dtype=np.float32)
     tag_block = np.zeros((n, t), dtype=np.float32)
     for key, tags in tag_weight.items():
         total = sum(tags.values()) or 1.0
@@ -230,20 +260,25 @@ def build_artist_vectors(db: Session, dimensions: int = DIMENSIONS) -> tuple[lis
         for tag, w in tags.items():
             j = tag_index.get(tag)
             if j is not None:
-                tag_block[row, j] = (w / total) * math.log(n / df[tag])
+                tag_block[row, j] = (w / total) * idf[j]
     tag_block = _normalize_rows(tag_block) * TAG_BLOCK if t else tag_block
 
-    # Last.fm similar artists, both ends in the library.
-    lastfm_pairs: dict[tuple[int, int], float] = {}
-    for src, sim, score in db.query(
-        ArtistLastfmSimilarity.source_artist_key, ArtistLastfmSimilarity.similar_artist_key, ArtistLastfmSimilarity.match_score
-    ):
+    # Similar artists, both ends in the library: each artist's nearest few.
+    # The catalogue lists up to a hundred per artist and the far end of that
+    # list is whoever is popular; the near end is what the artist sounds like.
+    neighbours: dict[int, list[tuple[float, int]]] = defaultdict(list)
+    for src, sim, score in db.query(ArtistSimilarity.source_artist_key, ArtistSimilarity.similar_artist_key, ArtistSimilarity.match_score):
         a, b = index.get(src), index.get(sim)
         if a is None or b is None or a == b:
             continue
-        pair = (min(a, b), max(a, b))
-        lastfm_pairs[pair] = max(lastfm_pairs.get(pair, 0.0), float(score or 0.0) or 0.05)
-    lastfm_edges = _symmetric_edges(lastfm_pairs, n)
+        neighbours[a].append((float(score or 0.0) or 0.05, b))
+    graph_pairs: dict[tuple[int, int], float] = {}
+    for a, found in neighbours.items():
+        found.sort(reverse=True)
+        for score, b in found[:GRAPH_NEIGHBOURS_PER_ARTIST]:
+            pair = (min(a, b), max(a, b))
+            graph_pairs[pair] = max(graph_pairs.get(pair, 0.0), score)
+    graph_edges = _symmetric_edges(graph_pairs, n)
 
     # Co-listening, tracks folded to artists, log-damped.
     co_pairs: dict[tuple[int, int], float] = defaultdict(float)
@@ -260,7 +295,7 @@ def build_artist_vectors(db: Session, dimensions: int = DIMENSIONS) -> tuple[lis
 
     def matvec(omega: np.ndarray) -> np.ndarray:
         out = tag_block @ omega[:t] if t else np.zeros((n, omega.shape[1]), dtype=np.float32)
-        out += LASTFM_BLOCK * lastfm_edges.apply(omega[t : t + n], n)
+        out += GRAPH_BLOCK * graph_edges.apply(omega[t : t + n], n)
         out += COLISTEN_BLOCK * co_edges.apply(omega[t + n :], n)
         return out
 
@@ -268,7 +303,7 @@ def build_artist_vectors(db: Session, dimensions: int = DIMENSIONS) -> tuple[lis
         parts = []
         if t:
             parts.append(tag_block.T @ q)
-        parts.append(LASTFM_BLOCK * lastfm_edges.apply(q, n))  # symmetric
+        parts.append(GRAPH_BLOCK * graph_edges.apply(q, n))  # symmetric
         parts.append(COLISTEN_BLOCK * co_edges.apply(q, n))
         return np.vstack(parts)
 
@@ -280,19 +315,50 @@ def build_artist_vectors(db: Session, dimensions: int = DIMENSIONS) -> tuple[lis
     signal = np.zeros(n, dtype=bool)
     if t:
         signal |= tag_block.any(axis=1)
-    if len(lastfm_edges.rows):
-        signal[np.unique(lastfm_edges.rows)] = True
+    if len(graph_edges.rows):
+        signal[np.unique(graph_edges.rows)] = True
     if len(co_edges.rows):
         signal[np.unique(co_edges.rows)] = True
     embedding[~signal] = 0.0
     embedding = _normalize_rows(embedding)
-    counts = {"artists": n, "artists_placed": int(signal.sum()), "tags": t, "lastfm_pairs": len(lastfm_pairs), "colisten_pairs": len(co_pairs)}
-    return artists, names, embedding, counts
+    tag_vectors = _normalize_rows(tag_block.T @ embedding) if t else np.zeros((0, embedding.shape[1]), dtype=np.float32)
+    counts = {"artists": n, "artists_placed": int(signal.sum()), "tags": t, "graph_pairs": len(graph_pairs), "colisten_pairs": len(co_pairs)}
+    return artists, names, embedding, counts, _TagSpace(tag_index, tag_vectors, idf)
 
 
-def build_track_vectors(db: Session, artists: list[str], artist_matrix: np.ndarray) -> tuple[list[int], np.ndarray]:
-    """Tracks inherit their artists, lean toward their album, then toward
-    their Last.fm and co-listening neighbours. Zero rows are off the map."""
+def _track_tag_positions(db: Session, tindex: dict[int, int], k: int, tags: _TagSpace) -> np.ndarray:
+    """Where each track's own genres put it: the weighted centre of its tags,
+    rarer tags counting for more. Zero rows for tracks with no placed tag."""
+    m = len(tindex)
+    positions = np.zeros((m, k), dtype=np.float32)
+    if not tags.index or not tags.vectors.size:
+        return positions
+    rows: list[int] = []
+    cols: list[int] = []
+    vals: list[float] = []
+    for track_id, genre, weight in db.query(TrackGenre.track_id, TrackGenre.genre, TrackGenre.weight):
+        i = tindex.get(track_id)
+        if i is None or not genre or is_non_genre_tag(genre):
+            continue
+        j = tags.index.get(normalize_genre_name(genre))
+        if j is None:
+            continue
+        w = float(weight) if weight is not None else DEFAULT_TAG_WEIGHT
+        rows.append(i)
+        cols.append(j)
+        vals.append(max(w, 1.0) / DEFAULT_TAG_WEIGHT * float(tags.idf[j]))
+    if rows:
+        cols_a = np.asarray(cols, dtype=np.int64)
+        np.add.at(positions, np.asarray(rows, dtype=np.int64), np.asarray(vals, dtype=np.float32)[:, None] * tags.vectors[cols_a])
+    positions = _normalize_rows(positions)
+    positions[~positions.any(axis=1)] = 0.0
+    return positions
+
+
+def build_track_vectors(db: Session, artists: list[str], artist_matrix: np.ndarray, tags: _TagSpace | None = None) -> tuple[list[int], np.ndarray]:
+    """Tracks inherit their artists, lean toward their album and toward where
+    their own genres sit, then toward the tracks they are similar to and
+    played beside. Zero rows are off the map."""
     if artist_matrix.size == 0:
         return [], np.zeros((0, 0), dtype=np.float32)
     k = artist_matrix.shape[1]
@@ -324,10 +390,18 @@ def build_track_vectors(db: Session, artists: list[str], artist_matrix: np.ndarr
             continue
         mean = base[placed_members].mean(axis=0)
         current[idx] += ALBUM_PULL * mean
+
+    # Genre pull: an artist is one point, but its records are not. A track's
+    # own genres (its song's, its album's, or the ones someone set by hand)
+    # move it toward where those genres sit, so a country album and a pop
+    # album by one artist stop sharing a position. A track whose artist is
+    # off the map is placed by its genres alone.
+    if tags is not None and TAG_TRACK_PULL > 0:
+        current += TAG_TRACK_PULL * _track_tag_positions(db, tindex, k, tags)
     current = _normalize_rows(current)
     current[~current.any(axis=1)] = 0.0
 
-    # Neighbour pull, one step, from the artist-level positions.
+    # Neighbour pull, one step, from the positions so far.
     pulls = np.zeros((m, k), dtype=np.float32)
     weights = np.zeros(m, dtype=np.float32)
 
@@ -338,12 +412,10 @@ def build_track_vectors(db: Session, artists: list[str], artist_matrix: np.ndarr
         pulls[a] += strength * w * current[b]
         weights[a] += w
 
-    for src, sim, score in db.query(
-        TrackLastfmSimilarity.source_track_id, TrackLastfmSimilarity.similar_track_id, TrackLastfmSimilarity.match_score
-    ).filter(TrackLastfmSimilarity.similar_track_id.isnot(None)):
+    for src, sim, score in db.query(TrackSimilarity.source_track_id, TrackSimilarity.similar_track_id, TrackSimilarity.match_score):
         w = float(score or 0.0) or 0.05
-        pull(src, sim, w, LASTFM_TRACK_PULL)
-        pull(sim, src, w, LASTFM_TRACK_PULL)
+        pull(src, sim, w, SIMILAR_TRACK_PULL)
+        pull(sim, src, w, SIMILAR_TRACK_PULL)
     for a_id, b_id, count in db.query(TrackCooccurrence.track_a_id, TrackCooccurrence.track_b_id, TrackCooccurrence.cooccurrence_count):
         w = math.log1p(float(count or 0))
         if w <= 0:
@@ -365,8 +437,8 @@ def build_track_vectors(db: Session, artists: list[str], artist_matrix: np.ndarr
 def rebuild_vector_map(db: Session) -> dict:
     """Build and store the whole map. Idempotent; replaces every row."""
     started = datetime.utcnow()
-    artists, names, artist_matrix, counts = build_artist_vectors(db)
-    track_ids, track_matrix = build_track_vectors(db, artists, artist_matrix)
+    artists, names, artist_matrix, counts, tags = build_artist_vectors(db)
+    track_ids, track_matrix = build_track_vectors(db, artists, artist_matrix, tags)
     dim = int(artist_matrix.shape[1]) if artist_matrix.size else 0
 
     db.query(TrackVector).delete(synchronize_session=False)

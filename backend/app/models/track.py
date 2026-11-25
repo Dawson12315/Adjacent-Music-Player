@@ -32,6 +32,14 @@ class Track(Base):
     # the backfill hammered the same fifty tracks for the life of the process.
     musicbrainz_checked_at = Column(DateTime, nullable=True)
     lastfm_checked_at = Column(DateTime, nullable=True)
+    # The nightly music-data job (services/music_data.py): when the track's
+    # genres were last asked for, when its similar tracks were, and how many
+    # plays the catalogue has counted for its recording (null: not asked, or
+    # not known there). The count decides which tracks are worth asking
+    # similar tracks for, since the catalogue only has them for played ones.
+    music_data_checked_at = Column(DateTime, nullable=True)
+    similar_checked_at = Column(DateTime, nullable=True)
+    listen_count = Column(Integer, nullable=True)
 
     # The file's identity beyond its path: a moved file keeps its size and
     # modification time, which is how the scanner recognises it instead of

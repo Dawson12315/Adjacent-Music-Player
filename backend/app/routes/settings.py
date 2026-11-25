@@ -26,6 +26,7 @@ from app.services.musicbrainz_backfill_runner import (
 from app.services.folder_watch import sync_folder_watch
 from app.services.scheduler import refresh_scheduler_jobs
 from app.services.audio_analysis import DEFAULT_TIME as AUDIO_DEFAULT_TIME
+from app.services.music_data import DEFAULT_TIME as MUSIC_DATA_DEFAULT_TIME
 
 router = APIRouter()
 
@@ -42,6 +43,8 @@ def settings_response(settings: AppSetting) -> dict:
         "lyrics_time": settings.lyrics_time,
         "audio_analysis_enabled": settings.audio_analysis_enabled is not False,
         "audio_analysis_time": settings.audio_analysis_time or AUDIO_DEFAULT_TIME,
+        "music_data_enabled": settings.music_data_enabled is not False,
+        "music_data_time": settings.music_data_time or MUSIC_DATA_DEFAULT_TIME,
         "lastfm_api_key": settings.lastfm_api_key,
         "lastfm_api_secret_set": bool(settings.lastfm_api_secret),
         "lastfm_username": settings.lastfm_username,
@@ -68,6 +71,8 @@ def get_or_create_settings(db: Session) -> AppSetting:
         lyrics_time=None,
         audio_analysis_enabled=True,
         audio_analysis_time=None,
+        music_data_enabled=True,
+        music_data_time=None,
         lastfm_api_key=None,
         lastfm_api_secret=None,
         lastfm_username=None,
@@ -118,6 +123,10 @@ def update_settings(
         settings.audio_analysis_enabled = payload.audio_analysis_enabled
     if payload.audio_analysis_time is not None:
         settings.audio_analysis_time = payload.audio_analysis_time or None
+    if payload.music_data_enabled is not None:
+        settings.music_data_enabled = payload.music_data_enabled
+    if payload.music_data_time is not None:
+        settings.music_data_time = payload.music_data_time or None
     settings.lastfm_api_key = payload.lastfm_api_key
     settings.lastfm_username = payload.lastfm_username
     settings.lastfm_enrichment_enabled = payload.lastfm_enrichment_enabled

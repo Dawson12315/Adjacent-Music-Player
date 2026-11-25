@@ -16,8 +16,8 @@ CHANNEL_WEIGHTS = {
     "genre": 1.0,
     "cooccurrence": 2.0,
     "behavior": 1.0,
-    "lastfm_artist": 1.5,
-    "lastfm_track": 2.5,
+    "similar_artist": 1.5,
+    "similar_track": 2.5,
     "recent": 0.5,
     "vector": 2.0,
     # The map's extra blocks (vector_map.BLOCK_KINDS): what a track sounds
@@ -27,9 +27,9 @@ CHANNEL_WEIGHTS = {
     "lyrics": 0.75,
 }
 
-# On the normalized 0–1 scale: a candidate in the top 40% of Last.fm artist
+# On the normalized 0–1 scale: a candidate in the top 40% of similar-artist
 # matches counts as strongly aligned.
-STRONG_LASTFM_ARTIST_NORM_THRESHOLD = 0.60
+STRONG_SIMILAR_ARTIST_NORM_THRESHOLD = 0.60
 
 # The map's raw cosine to the seeds. Near enough to count as aligned with
 # them; near enough to stand in for a shared family at the focused gate;
@@ -138,9 +138,9 @@ def rank_candidates(
             for source_name in CHANNEL_WEIGHTS
         }
 
-        strong_lastfm_artist_alignment = (
-            normalized["lastfm_artist"] >= STRONG_LASTFM_ARTIST_NORM_THRESHOLD
-            and retrieval_sources.get("lastfm_artist", 0.0) > 0
+        strong_similar_artist_alignment = (
+            normalized["similar_artist"] >= STRONG_SIMILAR_ARTIST_NORM_THRESHOLD
+            and retrieval_sources.get("similar_artist", 0.0) > 0
         )
         vector_fit = retrieval_sources.get("vector")
         on_map = vector_fit is not None
@@ -151,8 +151,8 @@ def rank_candidates(
         content_fit_score = (
             normalized["genre"] * genre_weight
             + normalized["cooccurrence"] * CHANNEL_WEIGHTS["cooccurrence"]
-            + normalized["lastfm_artist"] * CHANNEL_WEIGHTS["lastfm_artist"]
-            + normalized["lastfm_track"] * CHANNEL_WEIGHTS["lastfm_track"]
+            + normalized["similar_artist"] * CHANNEL_WEIGHTS["similar_artist"]
+            + normalized["similar_track"] * CHANNEL_WEIGHTS["similar_track"]
             + normalized["recent"] * CHANNEL_WEIGHTS["recent"]
             + (normalized["vector"] * CHANNEL_WEIGHTS["vector"] if vector_aligned else 0.0)
         )
@@ -169,15 +169,15 @@ def rank_candidates(
         has_shared_family = len(shared_families) > 0
         has_cooccurrence = retrieval_sources.get("cooccurrence", 0.0) > 0
         has_genre_signal = retrieval_sources.get("genre", 0.0) > 0
-        has_lastfm_artist_signal = retrieval_sources.get("lastfm_artist", 0.0) > 0
-        has_lastfm_track_signal = retrieval_sources.get("lastfm_track", 0.0) > 0
+        has_similar_artist_signal = retrieval_sources.get("similar_artist", 0.0) > 0
+        has_similar_track_signal = retrieval_sources.get("similar_track", 0.0) > 0
 
         has_alignment = (
             has_shared_family
             or has_cooccurrence
             or has_genre_signal
-            or has_lastfm_artist_signal
-            or has_lastfm_track_signal
+            or has_similar_artist_signal
+            or has_similar_track_signal
             or vector_aligned
         )
 
@@ -190,16 +190,16 @@ def rank_candidates(
         candidate_debug["focused_playlist"] = focused_playlist
         candidate_debug["unique_family_count"] = unique_family_count
         candidate_debug["is_multi_cluster"] = is_multi_cluster
-        candidate_debug["strong_lastfm_artist_alignment"] = strong_lastfm_artist_alignment
+        candidate_debug["strong_similar_artist_alignment"] = strong_similar_artist_alignment
         candidate_debug["vector_fit"] = vector_fit
         candidate_debug["vector_aligned"] = vector_aligned
         candidate_debug["taste_bonus"] = taste_bonus
         candidate_debug["skip_penalty"] = skip_penalty
 
         if focused_playlist and not metadata_sparse and not has_shared_family and not relaxed:
-            if strong_lastfm_artist_alignment or has_lastfm_track_signal or vector_strong:
+            if strong_similar_artist_alignment or has_similar_track_signal or vector_strong:
                 candidate_debug.setdefault("reasons", []).append(
-                    "focused_playlist_map_alignment_override" if vector_strong else "focused_playlist_lastfm_alignment_override"
+                    "focused_playlist_map_alignment_override" if vector_strong else "focused_playlist_similar_alignment_override"
                 )
                 content_fit_score *= 0.65
             else:
@@ -228,9 +228,9 @@ def rank_candidates(
                 if user_affinity_score > 0:
                     user_affinity_score *= 0.05
 
-                if strong_lastfm_artist_alignment or has_lastfm_track_signal or vector_strong:
+                if strong_similar_artist_alignment or has_similar_track_signal or vector_strong:
                     candidate_debug.setdefault("reasons", []).append(
-                        "focused_playlist_lastfm_soft_penalty"
+                        "focused_playlist_similar_soft_penalty"
                     )
                 else:
                     if content_fit_score > 0:
@@ -267,7 +267,7 @@ def rank_candidates(
 
         cluster_survival_bonus = 0.0
         if is_multi_cluster and not focused_playlist:
-            if user_affinity_score > 0 or has_shared_family or has_cooccurrence or has_lastfm_track_signal:
+            if user_affinity_score > 0 or has_shared_family or has_cooccurrence or has_similar_track_signal:
                 cluster_survival_bonus = 0.50
                 candidate_debug.setdefault("reasons", []).append(
                     "multi_cluster_survival_bonus:+0.50"

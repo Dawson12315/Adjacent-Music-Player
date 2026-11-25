@@ -13,7 +13,7 @@ import os
 from sqlalchemy.orm import Session
 
 from app.models.artist_artwork import ArtistArtwork
-from app.models.artist_lastfm_similarity import ArtistLastfmSimilarity
+from app.models.music_similarity import ArtistLookup, ArtistSimilarity
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
 from app.utils.artist_normalization import normalize_artist_name
@@ -57,10 +57,10 @@ def retire_artist(db: Session, name: str) -> dict:
         removed_artwork = True
 
     similarity_rows = (
-        db.query(ArtistLastfmSimilarity)
+        db.query(ArtistSimilarity)
         .filter(
-            (ArtistLastfmSimilarity.source_artist_key == key)
-            | (ArtistLastfmSimilarity.similar_artist_key == key)
+            (ArtistSimilarity.source_artist_key == key)
+            | (ArtistSimilarity.similar_artist_key == key)
         )
         .delete(synchronize_session=False)
     )
@@ -125,21 +125,21 @@ def rekey_artist(db: Session, old: str, new: str) -> dict:
 
     moved = 0
     for row in (
-        db.query(ArtistLastfmSimilarity)
+        db.query(ArtistSimilarity)
         .filter(
-            (ArtistLastfmSimilarity.source_artist_key == old_key)
-            | (ArtistLastfmSimilarity.similar_artist_key == old_key)
+            (ArtistSimilarity.source_artist_key == old_key)
+            | (ArtistSimilarity.similar_artist_key == old_key)
         )
         .all()
     ):
         source_key = new_key if row.source_artist_key == old_key else row.source_artist_key
         similar_key = new_key if row.similar_artist_key == old_key else row.similar_artist_key
         clash = (
-            db.query(ArtistLastfmSimilarity.id)
+            db.query(ArtistSimilarity.id)
             .filter(
-                ArtistLastfmSimilarity.source_artist_key == source_key,
-                ArtistLastfmSimilarity.similar_artist_key == similar_key,
-                ArtistLastfmSimilarity.id != row.id,
+                ArtistSimilarity.source_artist_key == source_key,
+                ArtistSimilarity.similar_artist_key == similar_key,
+                ArtistSimilarity.id != row.id,
             )
             .first()
         )
@@ -152,6 +152,15 @@ def rekey_artist(db: Session, old: str, new: str) -> dict:
             row.similar_artist_key, row.similar_artist_name = new_key, new
         moved += 1
     db.flush()
+
+    # The catalogue's id for the artist follows the name too; where the new
+    # name already has one, that one stands.
+    old_lookup = db.get(ArtistLookup, old_key)
+    if old_lookup is not None:
+        if db.get(ArtistLookup, new_key) is None:
+            db.add(ArtistLookup(artist_key=new_key, artist_name=new, mbid=old_lookup.mbid, similar_checked_at=old_lookup.similar_checked_at, similar_count=old_lookup.similar_count))
+        db.delete(old_lookup)
+        db.flush()
 
     return {"artwork_moved": artwork_moved, "similarity_rows_moved": moved}
 
@@ -180,13 +189,16 @@ def retire_orphan_artists(db: Session) -> dict:
 
     # A row is the library artist it was fetched for: its neighbours are
     # often names the library does not hold at all, and those rows are what
-    # the Last.fm retriever reads. Only a row whose own artist is gone goes.
+    # the similar-artist retriever reads. Only a row whose own artist is gone goes.
     similarity_removed = 0
-    for row in db.query(ArtistLastfmSimilarity).all():
+    for row in db.query(ArtistSimilarity).all():
         if row.source_artist_key in live_keys:
             continue
         db.delete(row)
         similarity_removed += 1
+    for lookup in db.query(ArtistLookup).all():
+        if lookup.artist_key not in live_keys:
+            db.delete(lookup)
 
     db.flush()
     return {"artists_retired": artwork_removed, "similarity_rows": similarity_removed}

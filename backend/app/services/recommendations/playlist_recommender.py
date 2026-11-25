@@ -139,7 +139,7 @@ def build_playlist_profile(
     # Playlist-shape classification only trusts the curated family buckets.
     # Long-tail self-mapped genres still participate in *matching* via
     # family_counts, but letting each of them count as its own family made
-    # every Last.fm-enriched playlist look eclectic and misfired the focused
+    # every tag-enriched playlist look eclectic and misfired the focused
     # and multi-cluster gates downstream.
     canonical_counts = Counter(
         {
@@ -401,7 +401,7 @@ def _fallback_debug_for_track(track: Track, meta: dict | None = None) -> dict:
         "focused_playlist": False,
         "unique_family_count": 0,
         "is_multi_cluster": False,
-        "strong_lastfm_artist_alignment": False,
+        "strong_similar_artist_alignment": False,
         "content_fit_score": 0.0,
         "user_affinity_score": 0.0,
         "cluster_survival_bonus": 0.0,

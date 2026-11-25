@@ -1,10 +1,10 @@
 from sqlalchemy.orm import Session
 
-from app.models.track_lastfm_similarity import TrackLastfmSimilarity
+from app.models.music_similarity import TrackSimilarity
 from app.services.recommendations.types import RetrievedCandidate
 
 
-def retrieve_lastfm_track_candidates(
+def retrieve_similar_track_candidates(
     db: Session,
     playlist_track_ids: list[int],
     limit: int = 300,
@@ -16,11 +16,10 @@ def retrieve_lastfm_track_candidates(
         return candidates
 
     similarity_rows = (
-        db.query(TrackLastfmSimilarity)
+        db.query(TrackSimilarity)
         .filter(
-            TrackLastfmSimilarity.source_track_id.in_(playlist_track_ids),
-            TrackLastfmSimilarity.similar_track_id.isnot(None),
-            ~TrackLastfmSimilarity.similar_track_id.in_(playlist_track_ids),
+            TrackSimilarity.source_track_id.in_(playlist_track_ids),
+            ~TrackSimilarity.similar_track_id.in_(playlist_track_ids),
         )
         .all()
     )
@@ -40,7 +39,7 @@ def retrieve_lastfm_track_candidates(
             row.similar_track_id,
             RetrievedCandidate(track_id=row.similar_track_id),
         )
-        candidate.add_score("lastfm_track", float(retrieval_score))
+        candidate.add_score("similar_track", float(retrieval_score))
 
         if len(candidates) >= limit:
             break

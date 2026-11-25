@@ -1,7 +1,7 @@
 """The words block of the map: a position for every track that has lyrics,
 from what its lyrics are about.
 
-Tags and the Last.fm graph say what people call a track; the audio profile
+Tags and the similar-artist graph say what people call a track; the audio profile
 says what it sounds like; this says what it is about, which is the one
 thing the other two cannot: two songs about a long drive home sit near each
 other whether one is country and the other synth-pop. It is a tie-breaker,

@@ -29,7 +29,7 @@ def session_days() -> int:
 
 # Bumped whenever a client-facing route or field is added. Clients compare it
 # with the version they were built against.
-API_VERSION = 18
+API_VERSION = 19
 
 # The oldest mobile build this API still serves whole.
 MIN_CLIENT_VERSION = "1.0.31"
@@ -90,6 +90,10 @@ CAPABILITIES = [
     # GET /audio/status, PUT /tracks/{id}/flags, ?vocal_state= on /tracks.
     "audio-analysis",
     "track-flags",
+    # 19: genres, similar artists and similar tracks from ListenBrainz and
+    # MusicBrainz, no key needed; GET /music-data/status, POST /music-data/run
+    # and /stop; music_data_enabled / music_data_time in settings.
+    "music-data",
 ]
 
 _FFMPEG_AVAILABLE = shutil.which("ffmpeg") is not None

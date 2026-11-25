@@ -18,6 +18,7 @@ from app.db_migrations import (
     sync_model_columns,
     sync_model_indexes,
     turn_playlists_newest_first,
+    carry_similarity_into_neutral_tables,
 )
 from app.middleware.body_limit import BodySizeLimitMiddleware
 from app.routes.albums import router as albums_router
@@ -36,6 +37,7 @@ from app.routes.playlists import router as playlists_router
 from app.routes.scan import router as scan_router
 from app.routes.lyrics import router as lyrics_router
 from app.routes.audio import router as audio_router
+from app.routes.music_data import router as music_data_router
 from app.routes.settings import router as settings_router
 from app.routes.similar_tracks import router as similar_tracks_router
 from app.routes.radio import router as radio_router
@@ -295,6 +297,7 @@ def on_startup():
     dedupe_playlist_tracks()
     sync_model_indexes()
     turn_playlists_newest_first()
+    carry_similarity_into_neutral_tables()
 
     # Jobs die with the process; their locks must not survive it.
     release_all_job_locks()
@@ -389,6 +392,7 @@ app.include_router(tracks_router, prefix="/api")
 app.include_router(scan_router, prefix="/api")
 app.include_router(lyrics_router, prefix="/api")
 app.include_router(audio_router, prefix="/api")
+app.include_router(music_data_router, prefix="/api")
 app.include_router(artists_router, prefix="/api")
 app.include_router(artist_genres_router, prefix="/api")
 app.include_router(albums_router, prefix="/api")

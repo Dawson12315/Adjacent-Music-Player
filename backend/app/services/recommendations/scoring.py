@@ -3,7 +3,7 @@ from typing import Tuple
 from app.models.track import Track
 
 
-STRONG_LASTFM_ARTIST_BRIDGE_THRESHOLD = 1.20
+STRONG_SIMILAR_ARTIST_BRIDGE_THRESHOLD = 1.20
 # Raw cosine in the map at which a candidate with no shared family is
 # bridged anyway: the map saying "near" outranks the label saying "other".
 VECTOR_BRIDGE_COSINE = 0.50
@@ -37,11 +37,11 @@ def score_candidate(
         family for family in candidate_families if family in family_counts
     ]
 
-    lastfm_artist_score = float(retrieved_source_scores.get("lastfm_artist", 0.0) or 0.0)
-    lastfm_track_score = float(retrieved_source_scores.get("lastfm_track", 0.0) or 0.0)
+    similar_artist_score = float(retrieved_source_scores.get("similar_artist", 0.0) or 0.0)
+    similar_track_score = float(retrieved_source_scores.get("similar_track", 0.0) or 0.0)
 
-    strong_lastfm_artist_bridge = (
-        lastfm_artist_score >= STRONG_LASTFM_ARTIST_BRIDGE_THRESHOLD
+    strong_similar_artist_bridge = (
+        similar_artist_score >= STRONG_SIMILAR_ARTIST_BRIDGE_THRESHOLD
     )
     vector_fit = retrieved_source_scores.get("vector")
     vector_bridge = vector_fit is not None and float(vector_fit) >= VECTOR_BRIDGE_COSINE
@@ -123,14 +123,14 @@ def score_candidate(
             bridge_bonus = 1.5
             score += bridge_bonus
             reasons.append(f"cooccurrence_bridge_bonus:+{bridge_bonus:.2f}")
-        elif strong_lastfm_artist_bridge:
+        elif strong_similar_artist_bridge:
             bridge_bonus = 2.25
             score += bridge_bonus
-            reasons.append(f"lastfm_artist_bridge_bonus:+{bridge_bonus:.2f}")
-        elif lastfm_track_score > 0:
+            reasons.append(f"similar_artist_bridge_bonus:+{bridge_bonus:.2f}")
+        elif similar_track_score > 0:
             bridge_bonus = 2.75
             score += bridge_bonus
-            reasons.append(f"lastfm_track_bridge_bonus:+{bridge_bonus:.2f}")
+            reasons.append(f"similar_track_bridge_bonus:+{bridge_bonus:.2f}")
         elif vector_bridge:
             bridge_bonus = 2.5
             score += bridge_bonus
@@ -141,8 +141,8 @@ def score_candidate(
     if (
         not shared_families
         and co_score <= 0
-        and not strong_lastfm_artist_bridge
-        and lastfm_track_score <= 0
+        and not strong_similar_artist_bridge
+        and similar_track_score <= 0
         and not vector_bridge
     ):
         no_alignment_penalty = 2.5
@@ -156,9 +156,9 @@ def score_candidate(
         "artist": track.artist,
         "candidate_families": candidate_families,
         "shared_families": shared_families,
-        "lastfm_artist_score": lastfm_artist_score,
-        "lastfm_track_score": lastfm_track_score,
-        "strong_lastfm_artist_bridge": strong_lastfm_artist_bridge,
+        "similar_artist_score": similar_artist_score,
+        "similar_track_score": similar_track_score,
+        "strong_similar_artist_bridge": strong_similar_artist_bridge,
         "vector_fit": vector_fit,
         "vector_bridge": vector_bridge,
         "map_bonus": map_bonus,

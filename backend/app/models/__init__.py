@@ -18,6 +18,7 @@ from app.models.track_audio_profile import TrackAudioProfile, TrackFeatureVector
 from app.models.track_vector import ArtistVector, TrackVector
 from app.models.listener_artist_correction import ListenerArtistCorrection
 from app.models.track_lastfm_similarity import TrackLastfmSimilarity
+from app.models.music_similarity import ArtistLookup, ArtistSimilarity, TrackSimilarity
 from app.models.album_artwork import AlbumArtwork
 from app.models.artist_artwork import ArtistArtwork
 from app.models.recommendation_eval_run import RecommendationEvalRun
@@ -48,6 +49,9 @@ __all__ = [
     "TrackFeatureVector",
     "ListenerArtistCorrection",
     "TrackLastfmSimilarity",
+    "ArtistLookup",
+    "ArtistSimilarity",
+    "TrackSimilarity",
     "ArtistArtwork",
     "AlbumArtwork",
     "RecommendationEvalRun",

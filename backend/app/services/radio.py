@@ -719,7 +719,7 @@ def _neighbour_reason(candidate: dict, own_name: str) -> str:
     debug = candidate.get("debug") or {}
     sources = debug.get("retrieval_sources") or {}
     families = debug.get("shared_families") or []
-    if (sources.get("lastfm_track") or 0) > 0 or (sources.get("lastfm_artist") or 0) > 0:
+    if (sources.get("similar_track") or 0) > 0 or (sources.get("similar_artist") or 0) > 0:
         return f"Similar to {own_name}"
     if (sources.get("vector") or 0) >= NEAR_COSINE:
         return f"Near {own_name}"
