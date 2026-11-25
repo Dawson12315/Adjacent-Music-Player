@@ -287,12 +287,11 @@ def retire_previous_enrichment():
        the map reads now, marked with where they came from. The music-data job
        replaces them as its own answers arrive and deletes what is left once
        it has finished a run (`music_data.remove_retired_rows`).
-    2. Genre rows from before sources were recorded are labelled, one track at
-       a time, while the flag that tells them apart still exists: a row that
-       is the file's own tag (or a piece of it) is the file's; on a track
-       enrichment wrote to, the rest is Last.fm's, and is marked for the same
-       deletion; on a track it never wrote to, the rest can only be a
-       person's edit, which is marked as one and kept for good.
+    2. Genre rows with no source are labelled, one track at a time, while
+       the flag that helps tell them apart still exists (`_label_genre_rows`):
+       a person's edit is recognised, marked as one and kept for good; a row
+       that is the file's own tag (or a piece of it) is the file's; the rest
+       is Last.fm's, and is marked for the same deletion.
     3. The old tables, the old columns and the stored key and session are
        dropped.
     """
@@ -374,17 +373,40 @@ def _carry_similarity_rows(tables: set[str]) -> None:
                 logger.info("Carried %s similar-track rows into track_similarity", copied)
 
 
+def _first_sourced_genre_id(connection) -> int | None:
+    """The oldest genre row the scanner wrote with its source.
+
+    Sources have been recorded since 1 November 2026: from then on the
+    scanner writes "file" and enrichment wrote its own name. One writer did
+    not name itself until 23 November: the track edit. So a row with no
+    source that is newer than this one was written by an edit, whatever else
+    is true of its track. Null when the library has not been scanned since
+    sources were recorded, and then there is no such line to draw.
+    """
+    return connection.execute(text("SELECT MIN(id) FROM track_genres WHERE source = 'file'")).scalar()
+
+
 def _label_genre_rows() -> None:
-    """Give every genre row from before sources were recorded a source."""
+    """Give every genre row from before sources were recorded a source.
+
+    A track's rows are a person's edit, kept and marked as one, when any of
+    these holds: the track is already marked; one of its unlabelled rows is
+    newer than the first row written with a source (only the track edit
+    wrote unlabelled rows by then, and an edit replaces every row of its
+    track); or enrichment never wrote to the track and it has a row that is
+    not the file's own tag. Otherwise a row that is the file's tag, or a
+    piece of it, is the file's, and the rest is what enrichment added.
+    """
     from app.models.track_genre import GENRES_SET_BY_ADMIN
     from app.services.music_data import from_the_file
 
     labels: dict[str, list[int]] = {"file": [], RETIRED_SOURCE: [], GENRES_SET_BY_ADMIN: []}
     edited_tracks: list[int] = []
     with engine.connect() as connection:
+        first_sourced = _first_sourced_genre_id(connection)
         rows = connection.execute(
             text(
-                "SELECT g.id, g.track_id, g.genre, t.raw_genre, t.genres_set_by, t.lastfm_tags_enriched "
+                "SELECT g.id, g.track_id, g.genre, t.raw_genre, t.genres_set_by, t.lastfm_tags_enriched, g.source "
                 "FROM track_genres g JOIN tracks t ON t.id = g.track_id "
                 "WHERE g.source IS NULL OR g.source = 'legacy' ORDER BY g.track_id"
             )
@@ -395,7 +417,8 @@ def _label_genre_rows() -> None:
     for track_id, track_rows in by_track.items():
         raw_genre, set_by, enriched = track_rows[0][3], track_rows[0][4], bool(track_rows[0][5])
         unexplained = [row for row in track_rows if not from_the_file(row[2], raw_genre)]
-        if set_by == GENRES_SET_BY_ADMIN or (unexplained and not enriched):
+        written_by_an_edit = first_sourced is not None and any(row[6] is None and row[0] > first_sourced for row in track_rows)
+        if set_by == GENRES_SET_BY_ADMIN or written_by_an_edit or (unexplained and not enriched):
             labels[GENRES_SET_BY_ADMIN] += [row[0] for row in track_rows]
             if set_by != GENRES_SET_BY_ADMIN:
                 edited_tracks.append(track_id)

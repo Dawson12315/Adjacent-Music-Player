@@ -460,7 +460,7 @@ def _old_shape(connection):
         connection.execute(text(statement))
 
 
-def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin, db_session_factory):
+def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin, db_session_factory, monkeypatch):
     from sqlalchemy import inspect, text
 
     from app.db import engine
@@ -474,6 +474,8 @@ def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin,
     enriched = _make_track(db_session_factory, f"{PREFIX}up-enriched.mp3", title="Up A", artist="MD Carry", raw_genre="Hip-Hop/Rap")
     edited = _make_track(db_session_factory, f"{PREFIX}up-edited.mp3", title="Up B", artist="MD Carry", raw_genre="Rock")
     marked = _make_track(db_session_factory, f"{PREFIX}up-marked.mp3", title="Up C", artist="MD Carry", genres_set_by="admin")
+    resaved = _make_track(db_session_factory, f"{PREFIX}up-resaved.mp3", title="Up D", artist="MD Carry", raw_genre="Rap/Hip Hop")
+    scanned = _make_track(db_session_factory, f"{PREFIX}up-scanned.mp3", title="Up E", artist="MD Carry", raw_genre="Jazz")
     db = db_session_factory()
     db.add_all(
         [
@@ -487,6 +489,15 @@ def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin,
             TrackGenre(track_id=marked, genre="Country"),
         ]
     )
+    db.commit()
+    # The scanner's first row with a source, then an edit saved after it by a
+    # version that did not yet label edits, on a track enrichment HAD written
+    # to: only its age says it is an edit.
+    marker = TrackGenre(track_id=scanned, genre="Jazz", source="file")
+    db.add(marker)
+    db.commit()
+    marker_id = marker.id
+    db.add_all([TrackGenre(track_id=resaved, genre=name) for name in ("Hip-Hop", "Trap", "Southern Hip-Hop", "Pop Rap")])
     # Earlier tests may have left rows; the carry only fills empty tables.
     db.query(ArtistSimilarity).delete(synchronize_session=False)
     db.query(TrackSimilarity).delete(synchronize_session=False)
@@ -498,7 +509,7 @@ def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin,
     try:
         with engine.begin() as connection:
             _old_shape(connection)
-            connection.execute(text("UPDATE tracks SET lastfm_tags_enriched = TRUE WHERE id = :id"), {"id": enriched})
+            connection.execute(text("UPDATE tracks SET lastfm_tags_enriched = TRUE WHERE id IN (:a, :b)"), {"a": enriched, "b": resaved})
             connection.execute(text("UPDATE app_settings SET lastfm_api_key = 'a-key', lastfm_api_secret = 'a-secret', lastfm_session_key = 'a-session'"))
             connection.execute(
                 text("INSERT INTO artist_lastfm_similarity (id, source_artist_name, source_artist_key, similar_artist_name, similar_artist_key, match_score) VALUES (1, 'MD Carry', 'md carry', 'MD Friend', 'md friend', 0.7)")
@@ -507,6 +518,13 @@ def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin,
             connection.execute(text("INSERT INTO artist_lastfm_checks (artist_key, artist_name) VALUES ('md carry', 'MD Carry')"))
             connection.execute(text("INSERT INTO job_locks (job_name, is_running) VALUES ('lastfm_enrichment', FALSE)"))
 
+        # Other tests share the table and may have left older rows marked
+        # "file"; the line is drawn at this test's own marker.
+        import app.db_migrations as migrations
+
+        with engine.connect() as connection:
+            assert migrations._first_sourced_genre_id(connection) <= marker_id
+        monkeypatch.setattr(migrations, "_first_sourced_genre_id", lambda connection: marker_id)
         retire_previous_enrichment()
 
         inspector = inspect(engine)
@@ -526,6 +544,10 @@ def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin,
             assert _genre_rows(db_session_factory, edited) == {"Shoegaze": ("admin", None)}
             assert _genre_rows(db_session_factory, marked) == {"Country": ("admin", None)}
             assert db.get(Track, edited).genres_set_by == "admin"  # the old edit is recognised, and kept for good
+            # Saved after sources were recorded, with none: an edit, even though enrichment had written to the track
+            # and "Hip-Hop" could pass for a piece of the file's tag.
+            assert _genre_rows(db_session_factory, resaved) == {name: ("admin", None) for name in ("Hip-Hop", "Trap", "Southern Hip-Hop", "Pop Rap")}
+            assert db.get(Track, resaved).genres_set_by == "admin"
             assert db.get(Track, enriched).genres_set_by is None
         finally:
             db.close()
@@ -543,6 +565,7 @@ def test_an_upgrade_carries_labels_and_drops_what_the_old_enrichment_left(admin,
             db.close()
         assert _genre_rows(db_session_factory, enriched) == {"Hip-Hop": ("file", None), "Rap": ("file", None)}
         assert _genre_rows(db_session_factory, edited) == {"Shoegaze": ("admin", None)}
+        assert len(_genre_rows(db_session_factory, resaved)) == 4  # and the edit outlives the clean-up
     finally:
         retire_previous_enrichment()  # whatever happened above, leave no old shape behind for the tests that follow
 
