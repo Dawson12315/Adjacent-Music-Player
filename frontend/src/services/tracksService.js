@@ -146,10 +146,3 @@ export async function getSimilarTracks(trackId, options) {
   return normalizeTracks(data, { metadataComplete: true });
 }
 
-export function updateNowPlaying(trackId) {
-  return apiClient.post(`/api/tracks/${trackId}/lastfm/now-playing`);
-}
-
-export function scrobble(trackId) {
-  return apiClient.post(`/api/tracks/${trackId}/lastfm/scrobble`);
-}

@@ -5,11 +5,7 @@ import { apiClient } from "./apiClient";
  * replace — every optional field left out is written as null — so both the read and the
  * write go through these mappers to guarantee the round trip keeps every field.
  * Dropping two of them on the way back in is what previously let a second save silently
- * turn off scheduled Last.fm enrichment.
- *
- * The two secrets are the exception: the API is write-only for them and reports only
- * `*_set` booleans. `lastfm_api_secret` here is a local input buffer — empty means
- * "leave the stored secret alone" and maps to null on save.
+ * turn off a scheduled job.
  */
 export function toAppSettings(data) {
   return {
@@ -25,13 +21,9 @@ export function toAppSettings(data) {
     // too, which only matters for the card it never shows.
     audio_analysis_enabled: data.audio_analysis_enabled !== false,
     audio_analysis_time: data.audio_analysis_time || "03:30",
-    lastfm_enrichment_enabled: Boolean(data.lastfm_enrichment_enabled),
-    lastfm_enrichment_time: data.lastfm_enrichment_time || "",
-    lastfm_api_key: data.lastfm_api_key || "",
-    lastfm_api_secret: "",
-    lastfm_api_secret_set: Boolean(data.lastfm_api_secret_set),
-    lastfm_username: data.lastfm_username || "",
-    lastfm_session_key_set: Boolean(data.lastfm_session_key_set),
+    // Music data is on by default too.
+    music_data_enabled: data.music_data_enabled !== false,
+    music_data_time: data.music_data_time || "02:00",
   };
 }
 
@@ -52,12 +44,8 @@ export async function saveSettings(settings) {
     lyrics_time: settings.lyrics_time || null,
     audio_analysis_enabled: settings.audio_analysis_enabled !== false,
     audio_analysis_time: settings.audio_analysis_time || null,
-    lastfm_enrichment_enabled: settings.lastfm_enrichment_enabled,
-    lastfm_enrichment_time: settings.lastfm_enrichment_time || null,
-    lastfm_api_key: settings.lastfm_api_key?.trim() || null,
-    // null keeps the stored secret; the session key is server-managed only.
-    lastfm_api_secret: settings.lastfm_api_secret?.trim() || null,
-    lastfm_username: settings.lastfm_username || null,
+    music_data_enabled: settings.music_data_enabled !== false,
+    music_data_time: settings.music_data_time || null,
   });
 
   return toAppSettings(data);
@@ -89,39 +77,6 @@ export function runCleanup(force = false) {
     params: force ? { force: true } : undefined,
     noStore: true,
   });
-}
-
-/* ---------- Last.fm ---------- */
-
-export function getLastfmAuthUrl(callbackUrl) {
-  return apiClient.get("/api/settings/lastfm/auth-url", {
-    params: { callback_url: callbackUrl },
-  });
-}
-
-export async function createLastfmSession(token) {
-  const data = await apiClient.post("/api/settings/lastfm/session", undefined, {
-    params: { token },
-  });
-
-  return toAppSettings(data);
-}
-
-export function startLastfmEnrichment() {
-  return apiClient.post("/api/settings/lastfm/enrich", undefined, { noStore: true });
-}
-
-export function stopLastfmEnrichment() {
-  return apiClient.post("/api/settings/lastfm/stop", undefined, { noStore: true });
-}
-
-/** In-memory on the server, so it resets on restart. Poll-friendly. */
-export function getLastfmProgress(options) {
-  return apiClient.get("/api/settings/lastfm/progress", { ...options, noStore: true });
-}
-
-export function getLastfmReadiness(options) {
-  return apiClient.get("/api/settings/lastfm/readiness", { ...options, noStore: true });
 }
 
 /* ---------- MusicBrainz ---------- */

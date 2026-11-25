@@ -771,7 +771,7 @@
   background: var(--wash);
 }
 
-/* Progress readouts (Last.fm, MusicBrainz) */
+/* Progress readouts */
 .progress-card {
   display: flex;
   flex-direction: column;

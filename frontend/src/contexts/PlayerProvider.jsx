@@ -5,7 +5,6 @@ import { useAuth } from "./AuthContext";
 import { useLibrary } from "./LibraryContext";
 import { useNotifications } from "./NotificationContext";
 import { useAudioElement } from "../hooks/useAudioElement";
-import { useLastfmScrobbler } from "../hooks/useLastfmScrobbler";
 import { useListeningEvents } from "../hooks/useListeningEvents";
 import { useMediaSession } from "../hooks/useMediaSession";
 import { usePlaybackPersistence } from "../hooks/usePlaybackPersistence";
@@ -56,7 +55,7 @@ const MAX_SKIPPED_ERRORS = 3;
  * The single owner of playback state.
  *
  * Everything that touches the player — the player bar, track rows, the queue panel, OS
- * media keys and Last.fm — goes through here, so there is one source of truth rather
+ * media keys — goes through here, so there is one source of truth rather
  * than several components each holding a piece of it.
  */
 export function PlayerProvider({ children }) {
@@ -897,12 +896,6 @@ export function PlayerProvider({ children }) {
     onPause: pause,
     onNext: next,
     onPrevious: previous,
-  });
-
-  useLastfmScrobbler({
-    track: currentTrack,
-    isPlaying,
-    enabled: Boolean(currentUser),
   });
 
   const upcomingQueue = useMemo(() => queue.slice(queueIndex + 1), [queue, queueIndex]);

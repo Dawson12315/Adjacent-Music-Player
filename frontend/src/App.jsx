@@ -49,9 +49,6 @@ const InsightsView = lazy(() =>
 const SettingsView = lazy(() =>
   import("./features/settings/SettingsView").then((m) => ({ default: m.SettingsView })),
 );
-const LastfmCallback = lazy(() =>
-  import("./features/settings/LastfmCallback").then((m) => ({ default: m.LastfmCallback })),
-);
 
 /**
  * Decides between the sign-in screen and the application, and hosts the providers the
@@ -112,7 +109,6 @@ function AuthenticatedApp() {
                 <Route path="/insights" element={<InsightsView />} />
 
                 <Route path="/settings" element={<SettingsView />} />
-                <Route path="/settings/lastfm/callback" element={<LastfmCallback />} />
 
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>

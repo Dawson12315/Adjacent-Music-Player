@@ -82,7 +82,6 @@ vi.mock("../hooks/useAudioElement", () => ({ useAudioElement: () => mocks.audio 
 vi.mock("../hooks/useHandoff", () => ({ useHandoff: () => mocks.handoff }));
 vi.mock("../hooks/usePlaybackPersistence", () => ({ usePlaybackPersistence: () => {} }));
 vi.mock("../hooks/useMediaSession", () => ({ useMediaSession: () => {} }));
-vi.mock("../hooks/useLastfmScrobbler", () => ({ useLastfmScrobbler: () => {} }));
 vi.mock("../hooks/useListeningEvents", () => ({ useListeningEvents: () => mocks.events }));
 vi.mock("./AuthContext", () => ({ useAuth: () => ({ currentUser: mocks.user }) }));
 vi.mock("./LibraryContext", () => ({ useLibrary: () => ({ loading: false }) }));

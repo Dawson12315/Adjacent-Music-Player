@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 
 import { AccountPanel } from "./AccountPanel";
 import { AppearancePanel } from "./AppearancePanel";
-import { LastfmPanel } from "./LastfmPanel";
 import { ServerPanel } from "./ServerPanel";
 import { ThisBrowserPanel } from "./ThisBrowserPanel";
 import { useAppSettings } from "./useAppSettings";
 import { describeWatch } from "./watchStatus";
 import { LyricsGenerationCard } from "./LyricsGenerationCard";
 import { AudioAnalysisCard } from "./AudioAnalysisCard";
+import { MusicDataCard } from "./MusicDataCard";
 import { useAuth } from "../../contexts/AuthContext";
 import { useLibrary } from "../../contexts/LibraryContext";
 import { useNotifications } from "../../contexts/NotificationContext";
@@ -326,14 +326,9 @@ export function SettingsView() {
 
           <LyricsGenerationCard settings={settings} updateField={updateField} toggleField={toggleField} />
           <AudioAnalysisCard settings={settings} updateField={updateField} toggleField={toggleField} />
+          <MusicDataCard settings={settings} updateField={updateField} toggleField={toggleField} />
         </div>
       </section>
-
-      <LastfmPanel
-        settings={settings}
-        updateField={updateField}
-        toggleField={toggleField}
-      />
 
       <section className="settings-section">
         <div className="settings-section__header">

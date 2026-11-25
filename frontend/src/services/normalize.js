@@ -41,7 +41,6 @@ export function normalizeTrack(raw, { metadataComplete = false } = {}) {
     raw_album: raw.raw_album ?? null,
     raw_genre: raw.raw_genre ?? null,
     musicbrainz_recording_id: raw.musicbrainz_recording_id ?? null,
-    lastfm_tags_enriched: raw.lastfm_tags_enriched ?? false,
     metadataComplete,
     // Recommendation responses attach an explanation object; keep it when present.
     ...(raw.debug ? { debug: raw.debug } : {}),

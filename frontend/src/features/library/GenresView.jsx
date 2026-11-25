@@ -16,8 +16,8 @@ export function GenresView() {
         </div>
         <p className="state__title">No genres found</p>
         <p className="state__text">
-          Genres come from file tags and Last.fm enrichment. Run a scan, or connect
-          Last.fm from Settings, to fill them in.
+          Genres come from your files' tags and from MusicBrainz. Run a scan, and the
+          nightly music data fetch fills them in.
         </p>
       </div>
     );

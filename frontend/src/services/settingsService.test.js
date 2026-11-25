@@ -25,9 +25,9 @@ describe("the app settings round trip", () => {
     // Every field goes, so a save never drops one into null by omission.
     expect(Object.keys(payload).sort()).toEqual([
       "audio_analysis_enabled", "audio_analysis_time",
-      "cleanup_enabled", "cleanup_time", "lastfm_api_key", "lastfm_api_secret",
-      "lastfm_enrichment_enabled", "lastfm_enrichment_time", "lastfm_username",
+      "cleanup_enabled", "cleanup_time",
       "lyrics_generation_enabled", "lyrics_model", "lyrics_time",
+      "music_data_enabled", "music_data_time",
       "scan_enabled", "scan_time", "watch_enabled",
     ]);
     expect(saved.watch_enabled).toBe(true);

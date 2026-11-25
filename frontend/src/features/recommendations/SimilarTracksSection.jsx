@@ -19,7 +19,7 @@ const LIMIT = 10;
  * Two sources behind one component: per-playlist recommendations when a playlist is open,
  * and per-track similarity otherwise. Both now run the real retrieval pipeline — the
  * track endpoint used to be `WHERE genre = ? ORDER BY random()`, which never touched the
- * Last.fm similarity tables, the co-occurrence data, or listening behaviour.
+ * similarity tables, the co-occurrence data, or listening behaviour.
  */
 export function SimilarTracksSection({ sourceTrack, playlistId, onPlay, onAdd }) {
   // `onPlay(track, tracks)`: the whole list rides along, so a caller can

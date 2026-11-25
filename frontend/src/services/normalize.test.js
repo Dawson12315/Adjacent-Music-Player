@@ -54,7 +54,6 @@ describe("normalizeTrack", () => {
     expect(track.album_artwork_path).toBeNull();
     expect(track.artist_artwork_path).toBeNull();
     expect(track.raw_title).toBeNull();
-    expect(track.lastfm_tags_enriched).toBe(false);
   });
 
   it("keeps the recommendation explanation when one is attached", () => {

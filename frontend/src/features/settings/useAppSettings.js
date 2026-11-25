@@ -14,7 +14,7 @@ const EMPTY_SETTINGS = settingsService.toAppSettings({});
  *
  * The saved response is mapped back through the same shape helper as the read. The
  * previous version rebuilt state from only four of the ten fields, so a second save sent
- * the missing ones as false and silently cancelled scheduled Last.fm enrichment.
+ * the missing ones as false and silently cancelled a scheduled job.
  */
 export function useAppSettings({ enabled = true } = {}) {
   const { notify } = useNotifications();
