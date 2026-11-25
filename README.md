@@ -292,6 +292,10 @@ every build carries its commit (`:sha-abcdef0`), so an install can pin to a
 release, and a bad update can be undone by putting the previous tag in the
 compose file and pulling again.
 
+To check that an update took, open `/api/health` on the server: `build` is
+the commit it is running, the same seven characters as the `:sha-` tag and
+the commit list on GitHub.
+
 Per platform:
 
 | | |

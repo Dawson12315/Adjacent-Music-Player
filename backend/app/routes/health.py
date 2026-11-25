@@ -147,6 +147,9 @@ def health_check(response: Response):
         "status": "ok" if healthy else "degraded",
         "checks": checks,
         "api_version": API_VERSION,
+        # The commit the running image was built from ("dev" outside one):
+        # the way to tell that an update actually took.
+        "build": os.environ.get("ADJACENT_BUILD", "dev"),
         "min_client": MIN_CLIENT_VERSION,
         "capabilities": CAPABILITIES,
         # So the sign-in screen can say how long "stay signed in" is.

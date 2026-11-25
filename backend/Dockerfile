@@ -44,6 +44,12 @@ RUN useradd --create-home --uid 1000 adjacent \
 
 USER adjacent
 
+# The commit this image was built from, reported by /api/health as `build`,
+# so anyone can check that a server is running the version they think it is.
+# Set last: it changes on every build and must not invalidate the layers above.
+ARG ADJACENT_BUILD=dev
+ENV ADJACENT_BUILD=${ADJACENT_BUILD}
+
 EXPOSE 8000
 
 # The liveness probe, not the full health check: the full one answers 503

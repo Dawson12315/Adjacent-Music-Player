@@ -436,6 +436,7 @@ def test_the_job_is_on_by_default_and_the_card_can_read_and_switch_it(admin, mon
 
     health = admin.get("/api/health").json()
     assert health["api_version"] >= 19 and "music-data" in health["capabilities"]
+    assert health["build"] == "dev"  # outside an image; an image reports its commit
 
 
 def _old_shape(connection):

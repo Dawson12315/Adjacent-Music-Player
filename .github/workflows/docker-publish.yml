@@ -75,6 +75,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ADJACENT_BUILD=${{ steps.commit.outputs.short }}
           cache-from: type=gha,scope=backend
           cache-to: type=gha,scope=backend,mode=max
 
