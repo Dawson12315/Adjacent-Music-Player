@@ -42,7 +42,7 @@ export function AppearancePanel() {
   }, []);
 
   if (!theming) return null;
-  const { theme, prefs, calendarTheme, setPreferences } = theming;
+  const { theme, prefs, calendarTheme, setPreferences, decor } = theming;
 
   async function save(partial) {
     setError("");
@@ -158,6 +158,29 @@ export function AppearancePanel() {
             <div>
               <div className="theme-row__title">Seasons as in the southern hemisphere</div>
               <div className="theme-row__text">Summer in December, winter in June. The holidays keep their dates.</div>
+            </div>
+          </div>
+        )}
+
+        {decor && (
+          <div className="theme-row">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={decor.enabled}
+              className={`switch ${decor.enabled ? "switch--on" : ""}`}
+              onClick={() => decor.setEnabled(!decor.enabled)}
+              aria-label="Seasonal decorations"
+            >
+              <span className="switch__knob" />
+            </button>
+            <div>
+              <div className="theme-row__title">Seasonal decorations</div>
+              <div className="theme-row__text">
+                Small touches on Home and the player bar while a calendar theme is worn: snow,
+                leaves, lanterns and the like. The colours and the duck&apos;s dress stay either
+                way. This is for this browser only.
+              </div>
             </div>
           </div>
         )}

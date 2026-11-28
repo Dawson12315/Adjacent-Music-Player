@@ -15,6 +15,8 @@ import { buildGenrePath, buildPlaylistPath, buildStationPath } from "../../hooks
 import { resolveAlbumArtwork, resolvePlaylistArtwork, resolveStationArtwork } from "../../utils/artwork";
 import { creditLine, recordArtist } from "../../utils/credits";
 import { stationKindLabel } from "../player/radio";
+import { SeasonCorner, SeasonGhost, SeasonGlyph } from "../season/SeasonDecor";
+import { useSeasonKit } from "../season/useSeasonKit";
 
 /**
  * The landing surface.
@@ -135,6 +137,7 @@ export function HomeView() {
         title="For you"
         subtitle="Built from what you actually play"
         icon="sparkle"
+        decor="corner"
         isLoading={home.isLoadingForYou}
         tracks={home.forYou}
         artworkFor={artworkFor}
@@ -156,6 +159,7 @@ export function HomeView() {
       <Rail
         title="Jump back in"
         icon="clock"
+        decor="ghost"
         isLoading={home.isLoading}
         tracks={home.recentlyPlayed}
         artworkFor={artworkFor}
@@ -261,10 +265,16 @@ export function HomeView() {
  * scroller the cards use, so the row does not change size twice. A rail
  * with nothing to show and no way to refresh renders nothing; one with a
  * refresh button stays, and says so, rather than vanishing from the page.
+ *
+ * `decor` is what the season does to the rail while a calendar theme is
+ * worn: "corner" rests a piece on the first cover and swaps the title's
+ * icon for one of the season's; "ghost" is Halloween's, peeking over the
+ * first cover.
  */
-function Rail({ title, subtitle, icon, tracks, isLoading, artworkFor, onPlay, showCount, action }) {
+function Rail({ title, subtitle, icon, tracks, isLoading, artworkFor, onPlay, showCount, action, decor = null }) {
   const firstLoad = isLoading && tracks.length === 0;
   const refreshing = isLoading && tracks.length > 0;
+  const decorated = Boolean(useSeasonKit()) && Boolean(decor);
 
   if (!isLoading && tracks.length === 0 && !action) {
     return null;
@@ -274,7 +284,7 @@ function Rail({ title, subtitle, icon, tracks, isLoading, artworkFor, onPlay, sh
     <section className="rail">
       <div className="section-head">
         <h2 className="section-head__title">
-          {icon && <Icon name={icon} size={16} />} {title}
+          {decorated && decor === "corner" ? <SeasonGlyph /> : icon && <Icon name={icon} size={16} />} {title}
         </h2>
         {(subtitle || refreshing) && (
           <span className="section-head__link" aria-live="polite">
@@ -290,21 +300,29 @@ function Rail({ title, subtitle, icon, tracks, isLoading, artworkFor, onPlay, sh
         <p className="rail__empty">Nothing new to suggest yet. Keep listening and check back.</p>
       ) : (
         <div
-          className={`rail__scroller scroll-x${refreshing ? " rail__scroller--refreshing" : ""}`}
+          className={`rail__scroller scroll-x${refreshing ? " rail__scroller--refreshing" : ""}${decorated ? " rail__scroller--decorated" : ""}`}
           aria-busy={refreshing || undefined}
         >
-          {tracks.map((track) => (
+          {tracks.map((track, index) => (
             <button
               key={track.id}
               className="entity-card"
               type="button"
               onClick={() => onPlay(track)}
             >
-              <Artwork
-                artwork={artworkFor(track)}
-                className="entity-card__art"
-                size={168}
-              />
+              {decorated && index === 0 ? (
+                <span className="entity-card__art-wrap">
+                  {decor === "ghost" && <SeasonGhost size={34} peek={22} tilt={8} className="season-ghost--card" />}
+                  <Artwork artwork={artworkFor(track)} className="entity-card__art" size={168} />
+                  {decor === "corner" && <SeasonCorner radius={8} scale={1.2} />}
+                </span>
+              ) : (
+                <Artwork
+                  artwork={artworkFor(track)}
+                  className="entity-card__art"
+                  size={168}
+                />
+              )}
               <span className="entity-card__body">
                 <span className="entity-card__name">{track.title}</span>
                 <span className="entity-card__meta">

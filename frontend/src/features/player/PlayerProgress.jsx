@@ -2,6 +2,8 @@ import { useCallback, useRef } from "react";
 
 import { usePlayerProgress } from "../../contexts/PlayerContext";
 import { formatTime } from "../../utils/format";
+import { SeasonThumb } from "../season/SeasonDecor";
+import { useSeasonKit } from "../season/useSeasonKit";
 
 const ARROW_STEP_SECONDS = 5;
 const PAGE_STEP_SECONDS = 30;
@@ -20,6 +22,8 @@ const PAGE_STEP_SECONDS = 30;
 export function PlayerProgress() {
   const { currentTime, duration, seek } = usePlayerProgress();
   const trackRef = useRef(null);
+  // A calendar theme swaps the knob for its own, and keeps it in view.
+  const seasonal = Boolean(useSeasonKit()) && duration > 0;
 
   const percent = duration > 0 ? Math.min((currentTime / duration) * 100, 100) : 0;
 
@@ -83,7 +87,13 @@ export function PlayerProgress() {
         aria-valuetext={`${formatTime(currentTime)} of ${formatTime(duration)}`}
       >
         <div className="player-bar__progress-fill" style={{ width: `${percent}%` }}>
-          <span className="player-bar__progress-thumb" />
+          {seasonal ? (
+            <span className="player-bar__progress-thumb player-bar__progress-thumb--season">
+              <SeasonThumb />
+            </span>
+          ) : (
+            <span className="player-bar__progress-thumb" />
+          )}
         </div>
       </div>
 

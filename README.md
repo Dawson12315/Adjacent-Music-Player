@@ -58,7 +58,10 @@ Appearance: ten year-round colours, and fourteen that follow the calendar,
 from the four seasons to Halloween, Festive, Lunar New Year, Easter and
 Diwali. The look is carried on the account so every device matches. "Follow
 the seasons" is off until you turn it on; when it is, the look changes at
-local midnight as a window begins.
+local midnight as a window begins. A calendar look brings a few small
+decorations with it (snow along the player, a garland beside the greeting,
+a knob to match), and a switch in the same place takes them away again on
+that device.
 
 **Your listening stays yours.** Plays are counted on your server for your own stats and
 recommendations. Nothing is scrobbled or reported to any outside service.

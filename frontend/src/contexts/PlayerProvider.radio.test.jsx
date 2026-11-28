@@ -44,7 +44,7 @@ const { mocks } = vi.hoisted(() => {
   };
   const events = { resetForTrack: vi.fn(), skipped: vi.fn(), completed: vi.fn(), playStarted: vi.fn(), likeChanged: vi.fn() };
   // The signed-in user is state in the real app, one object for the session.
-  const user = { id: 1, username: "dawson" };
+  const user = { id: 1, username: "listener" };
   return {
     mocks: {
       notify,

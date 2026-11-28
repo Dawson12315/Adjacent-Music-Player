@@ -1,9 +1,9 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mocks } = vi.hoisted(() => ({
   mocks: {
-    user: { id: 1, username: "dawson", theme: "adjacent", theme_seasonal: false, theme_southern: false },
+    user: { id: 1, username: "listener", theme: "adjacent", theme_seasonal: false, theme_southern: false },
     updatePreferences: vi.fn(async (body) => body),
     notify: vi.fn(),
   },
@@ -34,7 +34,7 @@ beforeEach(() => {
   localStorage.clear();
   document.documentElement.removeAttribute("data-theme");
   mocks.notify.mockClear();
-  mocks.user = { id: 1, username: "dawson", theme: "adjacent", theme_seasonal: false, theme_southern: false };
+  mocks.user = { id: 1, username: "listener", theme: "adjacent", theme_seasonal: false, theme_southern: false };
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -100,5 +100,29 @@ describe("the theme provider", () => {
       await api.setPreferences({ theme: "rosewood", seasonal: true, southern: true });
     });
     expect(mocks.updatePreferences).toHaveBeenCalledWith({ theme: "rosewood", theme_seasonal: true, theme_southern: true });
+  });
+  it("shows the seasonal decorations unless this browser has switched them off, and remembers", () => {
+    mocks.updatePreferences.mockClear();
+    function Decor() {
+      const { decor } = useTheme();
+      return (
+        <button type="button" onClick={() => decor.setEnabled(!decor.enabled)}>
+          {decor.enabled ? "decorations on" : "decorations off"}
+        </button>
+      );
+    }
+    const first = render(<ThemeProvider now={() => at("2026-12-20T12:00:00")}><Decor /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "decorations on" }));
+    expect(screen.getByRole("button", { name: "decorations off" })).toBeInTheDocument();
+    expect(localStorage.getItem("adjacent.decor.enabled")).toBe("0");
+    // The account is not asked: this is about one screen.
+    expect(mocks.updatePreferences).not.toHaveBeenCalled();
+    first.unmount();
+
+    // The next visit starts from what was chosen.
+    render(<ThemeProvider now={() => at("2026-12-20T12:00:00")}><Decor /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "decorations off" }));
+    expect(screen.getByRole("button", { name: "decorations on" })).toBeInTheDocument();
+    expect(localStorage.getItem("adjacent.decor.enabled")).toBe("1");
   });
 });

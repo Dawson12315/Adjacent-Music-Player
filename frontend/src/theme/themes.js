@@ -235,3 +235,71 @@ export function preferencesOf(user) {
 }
 
 export const THEME_STORAGE_KEY = "adjacent.theme";
+
+/**
+ * What the seasonal decorations are painted with (seasonDecor.js draws them
+ * and names no colour of its own). Fixed, as a real bauble is: the few parts
+ * that take the theme's colour are handed it by the caller.
+ */
+export const DECOR_PAINT = Object.freeze({
+  blossom: "#F07CB0",
+  lilac: "#D0B0FF",
+  straw: "#FFE08A",
+  cream: "#FFF1C8",
+  butter: "#FFE08A",
+  ink: "#0B0E14",
+  brim: "#1B1528",
+  snow: "#F2F4F8",
+  bone: "#F2F4F8",
+  white: "#FFFFFF",
+  ice: "#B6D2FF",
+  sky: "#7FB4FF",
+  sea: "#3FA7FF",
+  water: "#5DBEFF",
+  electric: "#4E8CFF",
+  violet: "#A76BF0",
+  stage: "#B866FF",
+  spider: "#C9B8F5",
+  lilacEgg: "#B8A0FF",
+  pink: "#FF5CA8",
+  rani: "#F0489A",
+  rose: "#FF4F79",
+  blush: "#FF9AB4",
+  crimson: "#E8415A",
+  vermilion: "#F2503C",
+  maple: "#C4472B",
+  coral: "#F0916B",
+  rust: "#E8742E",
+  pumpkin: "#FF7A1A",
+  pumpkinDeep: "#E06410",
+  marigold: "#FF9A2E",
+  amber: "#E8A040",
+  gold: "#FFD166",
+  goldDeep: "#E8B43C",
+  duck: "#FFC93C",
+  bill: "#FE8D09",
+  terracotta: "#B85338",
+  branch: "#7A5A48",
+  stem: "#7A5238",
+  bark: "#6E4B3A",
+  barkLight: "#9A7560",
+  vein: "rgba(0,0,0,0.28)",
+  rib: "rgba(0,0,0,0.2)",
+  thread: "rgba(242,244,248,0.5)",
+  blushThread: "rgba(255,154,180,0.7)",
+  bubbleFill: "rgba(255,255,255,0.10)",
+  bubbleEdge: "rgba(255,255,255,0.7)",
+  shine: "rgba(255,255,255,0.9)",
+  gleam: "rgba(255,255,255,0.5)",
+  groove: "rgba(255,255,255,0.25)",
+  // Green paint. For Spring, Easter and St Patrick's and nothing else: a
+  // test draws every other theme's decorations and refuses any green in them.
+  lily: "#A6D89B",
+  grass: "#7CC088",
+  grassDeep: "#4E9A63",
+  shamrock: "#5FBF6A",
+  shamrockDeep: "#2F7F3C",
+});
+
+/** The decoration paint that is green on purpose. */
+export const GREEN_DECOR_PAINT = ["lily", "grass", "grassDeep", "shamrock", "shamrockDeep"];

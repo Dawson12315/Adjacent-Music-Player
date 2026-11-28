@@ -1283,8 +1283,9 @@
  * ================================================================== */
 .theme-group { margin-top: var(--space-4); }
 .theme-group__label { display: block; font-family: var(--font-mono); font-size: var(--text-3xs); letter-spacing: var(--tracking-caps); text-transform: uppercase; color: var(--text-muted); margin-bottom: var(--space-2); }
-.theme-swatches { display: flex; flex-wrap: wrap; gap: var(--space-3); }
-.theme-swatch { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 84px; padding: var(--space-2) var(--space-1); border-radius: var(--radius-md); border: 1px solid transparent; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; transition: var(--transition-colors); }
+/* Wide enough for the longest window under a swatch ("22 Sep – 30 Nov") to sit on one line without touching its neighbour's. */
+.theme-swatches { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.theme-swatch { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 112px; padding: var(--space-2) var(--space-1); border-radius: var(--radius-md); border: 1px solid transparent; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; transition: var(--transition-colors); }
 .theme-swatch:hover:not(:disabled) { background: var(--wash); color: var(--text); }
 .theme-swatch:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
 .theme-swatch--on { border-color: var(--border-strong); background: var(--wash); color: var(--text); }

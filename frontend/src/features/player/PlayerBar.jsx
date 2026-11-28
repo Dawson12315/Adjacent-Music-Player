@@ -5,6 +5,7 @@ import { Artwork } from "../../components/Artwork";
 import { Icon } from "../../components/Icon";
 import { feedbackState } from "./radio";
 import { PlayerProgress } from "./PlayerProgress";
+import { SeasonBar, SeasonGhost } from "../season/SeasonDecor";
 import { useLibrary } from "../../contexts/LibraryContext";
 import { usePlayer } from "../../contexts/PlayerContext";
 import { buildAlbumPath, buildArtistPath, buildStationPath } from "../../hooks/useNavigation";
@@ -86,6 +87,10 @@ export function PlayerBar() {
 
   return (
     <footer className="player-bar">
+      {/* The season lies along the top of the bar; neither takes a click. */}
+      <SeasonGhost size={38} peek={26} flip={-1} tilt={4} className="season-ghost--bar" />
+      <SeasonBar />
+
       <div className="player-bar__left">
         {shownTrack ? (
           <>

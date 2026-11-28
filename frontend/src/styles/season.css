@@ -1,0 +1,147 @@
+/*
+ * The seasonal decorations: where they sit. theme/seasonDecor.js draws
+ * them and features/season/SeasonDecor.jsx places them. Nothing here takes
+ * a click, and none of it is there for a year-round colour.
+ */
+
+.season {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+}
+
+.season svg,
+.season-glyph svg,
+.season-thumb svg,
+.season-ghost svg {
+  display: block;
+  overflow: visible;
+}
+
+/* ---------- beside the greeting on Home ---------- */
+
+/* A full-width line of no height at the top of the page, for the layer to
+   hang from: it scrolls away with the page, and the scroller itself is left
+   as it was. */
+.season-anchor {
+  position: relative;
+  height: 0;
+}
+
+/* The room to the right of the greeting, never over it, and at most 900px
+   of it on a very wide window. Clipped, so the line can run off the right
+   edge without giving the page a sideways scroll. */
+.season--sky {
+  top: 0;
+  right: 0;
+  left: max(600px, 34%, calc(100% - 900px));
+  height: 132px;
+  overflow: hidden;
+}
+
+/* ---------- along the top of the player bar ---------- */
+
+.season--bar {
+  left: calc(var(--sidebar-width) + 14px);
+  right: 0;
+  top: -57px;
+  height: 60px;
+  overflow: hidden;
+}
+
+/* ---------- on a cover ---------- */
+
+.entity-card__art-wrap {
+  position: relative;
+  display: block;
+}
+
+.season--corner {
+  inset: -26px;
+}
+
+/* A sideways scroller cuts off whatever rises above its cards. A decorated
+   rail is given headroom inside the scroller and pulled up by the same
+   amount, so nothing on the page moves. */
+.rail__scroller--decorated {
+  padding-top: 16px;
+  margin-top: -16px;
+}
+
+/* ---------- small pieces ---------- */
+
+.season-glyph {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  vertical-align: -4px;
+  pointer-events: none;
+}
+
+/* The knob on the progress bar: always there while a calendar theme is
+   worn, with its centre on the end of the played part. */
+.player-bar__progress-thumb--season {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  opacity: 1;
+  transform: translate(16px, -50%);
+}
+
+.season-thumb {
+  display: block;
+  pointer-events: none;
+}
+
+/* A duck ghost behind an edge: a box as tall as the part that shows, set
+   on top of the edge it peeks over. */
+.season-ghost {
+  position: absolute;
+  top: 0;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.season-ghost--bar {
+  top: -1px;
+  right: 300px;
+}
+
+.season-ghost--card {
+  right: 8px;
+}
+
+@media (max-width: 860px) {
+  /* The greeting has the whole row on a narrow screen. */
+  .season--sky {
+    display: none;
+  }
+
+  .season--bar {
+    left: 14px;
+  }
+
+  .season-ghost--bar {
+    right: 84px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .season,
+  .season-ghost,
+  .season-thumb,
+  .season-glyph {
+    animation: season-arrive 400ms ease-out both;
+  }
+}
+
+@keyframes season-arrive {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

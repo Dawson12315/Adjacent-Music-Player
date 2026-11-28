@@ -10,6 +10,7 @@ import { Sidebar } from "./Sidebar";
 import { EditTrackModal } from "../features/metadata/EditTrackModal";
 import { PlayerBar } from "../features/player/PlayerBar";
 import { QueuePanel } from "../features/player/QueuePanel";
+import { SeasonSky } from "../features/season/SeasonDecor";
 import { LyricsPanel } from "../features/player/LyricsPanel";
 import { useLibrary } from "../contexts/LibraryContext";
 import { useNotifications } from "../contexts/NotificationContext";
@@ -57,6 +58,13 @@ export function AppLayout() {
       <main className="main-content">
         <div className={`content-layout ${isQueueOpen || isLyricsOpen ? "content-layout--queue-open" : ""}`}>
           <div className="content-layout__main">
+            {/* The season hangs beside Home's greeting, and scrolls away with it. */}
+            {activeView === "home" && (
+              <div className="season-anchor">
+                <SeasonSky />
+              </div>
+            )}
+
             <PageHeader />
 
             {SEARCHABLE_VIEWS.has(activeView) && (

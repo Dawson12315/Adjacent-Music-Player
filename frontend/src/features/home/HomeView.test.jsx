@@ -23,7 +23,7 @@ vi.mock("./useHomeData", () => ({
   useHomeData: () => home,
   getGreeting: () => "Good morning",
 }));
-vi.mock("../../contexts/AuthContext", () => ({ useAuth: () => ({ currentUser: { username: "dawson" } }) }));
+vi.mock("../../contexts/AuthContext", () => ({ useAuth: () => ({ currentUser: { username: "listener" } }) }));
 vi.mock("../../contexts/LibraryContext", () => ({
   useLibrary: () => ({ playlists: [], albumArtworkMap: {}, artists: [], albums: [], trackCount: 0 }),
 }));
@@ -33,12 +33,15 @@ const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("react-router-dom", async (importOriginal) => ({ ...(await importOriginal()), useNavigate: () => navigateMock }));
 
 import { HomeView } from "./HomeView";
+import { ThemeContext } from "../../contexts/ThemeContext";
 
-function renderHome() {
+function renderHome(theming = null) {
   return render(
-    <MemoryRouter>
-      <HomeView />
-    </MemoryRouter>,
+    <ThemeContext.Provider value={theming}>
+      <MemoryRouter>
+        <HomeView />
+      </MemoryRouter>
+    </ThemeContext.Provider>,
   );
 }
 
@@ -101,5 +104,50 @@ describe("the Recent stations rail", () => {
     home.stations = [];
     renderHome();
     expect(screen.queryByText("Recent stations")).not.toBeInTheDocument();
+  });
+});
+
+describe("the season on Home", () => {
+  const wearing = (id, enabled = true) => ({ theme: { id }, decor: { enabled } });
+  const seasonal = (container) => [...container.querySelectorAll("[data-season]")].map((node) => node.dataset.season);
+
+  it("rests a piece on the first For you cover and gives the rail headroom for it", () => {
+    home.isLoadingForYou = false;
+    home.forYou = TRACKS;
+    home.recentlyPlayed = TRACKS.slice(0, 3);
+    const { container } = renderHome(wearing("winter"));
+
+    const forYou = [...container.querySelectorAll(".rail")].find((rail) => rail.textContent.includes("For you"));
+    const first = forYou.querySelector(".entity-card");
+    expect(first).toHaveTextContent("Song 1");
+    expect(first.querySelector("[data-season=corner]")).not.toBeNull();
+    expect(first.closest(".rail__scroller")).toHaveClass("rail__scroller--decorated");
+    // One cover only, the season's piece where the title's icon was, and no ghost outside Halloween.
+    expect(seasonal(container)).toEqual(["glyph", "corner"]);
+    // The card is still the button it was.
+    expect(first.tagName).toBe("BUTTON");
+    home.recentlyPlayed = [];
+  });
+
+  it("lets a duck ghost peek over the first cover of Jump back in on Halloween", () => {
+    home.forYou = TRACKS;
+    home.recentlyPlayed = TRACKS.slice(0, 3);
+    const { container } = renderHome(wearing("halloween"));
+    expect(seasonal(container)).toEqual(["glyph", "corner", "ghost"]);
+    const rails = [...container.querySelectorAll(".rail")];
+    const jumpBackIn = rails.find((rail) => rail.textContent.includes("Jump back in"));
+    expect(jumpBackIn.querySelector(".entity-card [data-season=ghost]")).not.toBeNull();
+    home.recentlyPlayed = [];
+  });
+
+  it("leaves Home as it was for a year-round colour, with decorations off, or with no theme at all", () => {
+    home.forYou = TRACKS;
+    for (const theming of [wearing("garnet"), wearing("winter", false), null]) {
+      const { container, unmount } = renderHome(theming);
+      expect(seasonal(container)).toEqual([]);
+      expect(container.querySelector(".rail__scroller--decorated")).toBeNull();
+      expect(container.querySelector(".entity-card__art-wrap")).toBeNull();
+      unmount();
+    }
   });
 });

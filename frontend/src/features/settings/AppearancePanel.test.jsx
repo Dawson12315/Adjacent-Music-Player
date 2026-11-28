@@ -8,6 +8,7 @@ const { theming, health } = vi.hoisted(() => ({
     prefs: { theme: "ember", seasonal: true, southern: false },
     calendarTheme: { id: "halloween", name: "Halloween" },
     setPreferences: vi.fn(() => Promise.resolve({})),
+    decor: { enabled: true, setEnabled: vi.fn() },
   },
 }));
 vi.mock("../../contexts/ThemeContext", () => ({ ThemeContext: { Provider: ({ children }) => children }, useTheme: () => theming }));
@@ -17,6 +18,7 @@ import { AppearancePanel } from "./AppearancePanel";
 
 beforeEach(() => {
   theming.setPreferences.mockClear();
+  theming.decor = { enabled: true, setEnabled: vi.fn() };
   health.apiVersion = 20;
 });
 
@@ -64,5 +66,21 @@ describe("Settings → Appearance", () => {
     await waitFor(() => expect(theming.setPreferences).toHaveBeenCalledWith({ southern: true }));
     expect(screen.getByText(/Wearing/).textContent).toContain("Halloween for the season, over Ember");
     expect(screen.getByText(/Right now the calendar would wear/).textContent).toContain("Halloween");
+  });
+  it("switches the seasonal decorations for this browser, without touching the account", () => {
+    const { unmount } = render(<AppearancePanel />);
+    const decorations = screen.getByRole("switch", { name: "Seasonal decorations" });
+    expect(decorations).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(decorations);
+    expect(theming.decor.setEnabled).toHaveBeenCalledWith(false);
+    expect(theming.setPreferences).not.toHaveBeenCalled();
+    unmount();
+
+    theming.decor = { enabled: false, setEnabled: vi.fn() };
+    render(<AppearancePanel />);
+    const off = screen.getByRole("switch", { name: "Seasonal decorations" });
+    expect(off).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(off);
+    expect(theming.decor.setEnabled).toHaveBeenCalledWith(true);
   });
 });

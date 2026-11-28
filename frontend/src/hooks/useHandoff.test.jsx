@@ -81,13 +81,13 @@ describe("useHandoff (web)", () => {
       socketHandle.onFrame({
         type: "lease",
         active_device_id: "phone",
-        active_device_name: "Dawson's iPhone",
+        active_device_name: "Kitchen iPhone",
         state: { is_playing: true, current_time_seconds: 20, current_track_id: 7 },
       });
     });
     expect(d.pauseForRemote).toHaveBeenCalled();
     expect(view.result.current.isActiveHere).toBe(false);
-    expect(view.result.current.activeName).toBe("Dawson's iPhone");
+    expect(view.result.current.activeName).toBe("Kitchen iPhone");
     expect(view.result.current.remote?.playing).toBe(true);
   });
 
@@ -177,9 +177,9 @@ describe("useHandoff (web)", () => {
     const onError = vi.fn();
     await mountReady({ onError });
     act(() => {
-      socketHandle.onFrame({ type: "error", code: "device_away", message: "Dawson's iPhone is not reachable right now." });
+      socketHandle.onFrame({ type: "error", code: "device_away", message: "Kitchen iPhone is not reachable right now." });
     });
-    expect(onError).toHaveBeenCalledWith({ code: "device_away", message: "Dawson's iPhone is not reachable right now." });
+    expect(onError).toHaveBeenCalledWith({ code: "device_away", message: "Kitchen iPhone is not reachable right now." });
   });
 
   it("follows the holder's shuffle and repeat from its ticks", async () => {

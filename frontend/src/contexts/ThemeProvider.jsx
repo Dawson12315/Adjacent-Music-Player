@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ThemeContext } from "./ThemeContext";
 import { useAuth } from "./AuthContext";
 import { useNotifications } from "./NotificationContext";
+import { useSeasonalDecor } from "../theme/decorSwitch";
 import {
   DEFAULT_THEME,
   THEME_STORAGE_KEY,
@@ -118,6 +119,9 @@ export function ThemeProvider({ children, now = () => new Date() }) {
     [updatePreferences],
   );
 
+  // Seasonal decorations: a switch in this browser, on unless turned off.
+  const decor = useSeasonalDecor();
+
   const value = useMemo(
     () => ({
       theme,
@@ -126,8 +130,9 @@ export function ThemeProvider({ children, now = () => new Date() }) {
       calendarTheme,
       chosen: themeById(prefs.theme),
       setPreferences,
+      decor,
     }),
-    [theme, prefs, calendarTheme, setPreferences],
+    [theme, prefs, calendarTheme, setPreferences, decor],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
