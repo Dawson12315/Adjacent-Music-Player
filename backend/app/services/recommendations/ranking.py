@@ -196,8 +196,15 @@ def rank_candidates(
         candidate_debug["taste_bonus"] = taste_bonus
         candidate_debug["skip_penalty"] = skip_penalty
 
-        if focused_playlist and not metadata_sparse and not has_shared_family and not relaxed:
-            if strong_similar_artist_alignment or has_similar_track_signal or vector_strong:
+        # A settled playlist may hear a neighbour, but a neighbour is a track
+        # something vouches for: it keeps company with the playlist's songs,
+        # or a similar artist, a similar track or the map says so. One that
+        # nothing vouches for is only a favourite of the listener's from
+        # somewhere else, and is gated like any other.
+        unvouched_in_relaxed = relaxed and not has_alignment
+
+        if focused_playlist and not metadata_sparse and not has_shared_family and (not relaxed or unvouched_in_relaxed):
+            if not unvouched_in_relaxed and (strong_similar_artist_alignment or has_similar_track_signal or vector_strong):
                 candidate_debug.setdefault("reasons", []).append(
                     "focused_playlist_map_alignment_override" if vector_strong else "focused_playlist_similar_alignment_override"
                 )

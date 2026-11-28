@@ -10,6 +10,12 @@ Two sources, combined:
   higher per pair than a single session adjacency, because curation is an
   explicit statement; sessions catch up through repetition.
 
+The liked-songs playlist is left out. It is not a curation: it holds
+everything the listener likes, country beside dark pop beside metal, and
+pairing its tracks said each of those keeps company with the others. A
+playlist of one artist was then offered the listener's other favourites,
+vouched for by nothing but their both having been liked.
+
 The table is rebuilt from scratch — event counts are small (thousands) and a
 full rebuild is O(events + playlist pairs), so incremental bookkeeping is not
 worth its complexity. Playlist pairs are what make that go wrong: a liked-songs
@@ -29,6 +35,7 @@ from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
 from app.models.listening_event import ListeningEvent
+from app.models.playlist import Playlist
 from app.models.playlist_track import PlaylistTrack
 from app.models.track_cooccurrence import TrackCooccurrence
 
@@ -117,15 +124,27 @@ def _collect_session_pairs(db: Session) -> Counter:
     return pair_weights
 
 
+def _system_playlist_ids(db: Session) -> set[int]:
+    """The playlists the app keeps for the listener (liked songs): a library
+    of everything they like, not a statement that its tracks go together."""
+    rows = db.query(Playlist.id).filter(
+        (Playlist.is_system.is_(True)) | (Playlist.system_key.isnot(None))
+    )
+    return {row[0] for row in rows}
+
+
 def _collect_playlist_pairs(db: Session) -> tuple[Counter, int]:
     playlist_rows = (
         db.query(PlaylistTrack)
         .order_by(PlaylistTrack.playlist_id.asc(), PlaylistTrack.position.asc())
         .all()
     )
+    not_curated = _system_playlist_ids(db)
 
     playlist_to_tracks: dict[int, list[int]] = {}
     for row in playlist_rows:
+        if row.playlist_id in not_curated:
+            continue
         playlist_to_tracks.setdefault(row.playlist_id, []).append(row.track_id)
 
     pair_weights: Counter = Counter()

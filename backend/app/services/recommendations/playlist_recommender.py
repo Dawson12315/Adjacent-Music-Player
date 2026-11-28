@@ -48,6 +48,8 @@ def _serialize_playlist_profile(
         "dominant_track_share": playlist_profile.get("dominant_track_share", 0.0),
         "genre_restriction_relaxed": playlist_profile.get("genre_restriction_relaxed", False),
         "is_multi_cluster": playlist_profile["is_multi_cluster"],
+        "shape_from_songs": playlist_profile.get("shape_from_songs", False),
+        "tracks_per_family": dict(playlist_profile.get("tracks_per_family", {})),
         "excluded_track_ids": exclude_track_ids,
         "tracks": playlist_profile["tracks"],
     }
@@ -62,12 +64,27 @@ KNOWN_ARTIST_MAP_SHARE = 0.25
 USER_TASTE_TTL_SECONDS = 180
 RELAX_GENRE_MIN_TRACKS = 20
 RELAX_GENRE_DOMINANT_SHARE = 0.80
+# Read from its songs, a genre is part of a playlist's shape when at least
+# this share of the songs are that genre first; fewer is a guest.
+SHAPE_FAMILY_MIN_SHARE = 0.15
 
 
 def build_playlist_profile(
     playlist_tracks: list[Track],
     allow_genre_relaxation: bool = False,
+    shape_from_songs: bool = False,
 ) -> dict:
+    """What a list of tracks is, for the recommender.
+
+    `shape_from_songs` is for a real playlist. Whether a playlist is one
+    thing, two, or a mix decides how far its suggestions may wander, and
+    that used to be read from every genre label its songs carry. A song has
+    a main genre and several finer ones; "Pop, Dark Pop, Alternative Pop,
+    Electropop" is one kind of song under four labels, and the labels fall
+    into three families. A playlist of one artist therefore read as a
+    three-way mix, and a mix is given room for the listener's other
+    favourites. With this on, each song counts once, as its main genre.
+    """
     genre_counts = Counter()
     family_counts = Counter()
     artist_counts = Counter()
@@ -157,6 +174,19 @@ def build_playlist_profile(
     if family_count_values:
         dominant_family_share = max(family_count_values) / max(sum(family_count_values), 1)
 
+    if shape_from_songs and tracks_per_family and track_count:
+        # Each song once, as its main genre. A family is part of the shape
+        # when enough of the songs are it; the rest are guests.
+        placed = sum(tracks_per_family.values())
+        shape_families = [
+            family
+            for family, count in tracks_per_family.most_common()
+            if count / placed >= SHAPE_FAMILY_MIN_SHARE
+        ]
+        family_count_values = [tracks_per_family[family] for family in shape_families]
+        focused_playlist = len(shape_families) <= 2
+        dominant_family_share = max(tracks_per_family.values()) / placed
+
     is_multi_cluster = (
         not metadata_sparse
         and not focused_playlist
@@ -197,6 +227,7 @@ def build_playlist_profile(
         "dominant_track_share": dominant_track_share,
         "genre_restriction_relaxed": genre_restriction_relaxed,
         "is_multi_cluster": is_multi_cluster,
+        "shape_from_songs": bool(shape_from_songs),
         "tracks": playlist_debug_tracks,
     }
 
@@ -433,8 +464,12 @@ def get_playlist_recommendations_from_track_ids(
     artist_cap: int | None = None,
     vector_query=None,
     known_artist_map_share: float = 1.0,
+    shape_from_songs: bool = False,
 ):
     """Suggestions for a list of seed tracks.
+
+    `shape_from_songs` is for a real playlist (see build_playlist_profile):
+    its shape is read from its songs, and its suggestions keep to that shape.
 
     `exclude_track_ids` are kept out of the answer. By default that happens
     after ranking, which is right for a handful of held-out rows; the For
@@ -461,7 +496,9 @@ def get_playlist_recommendations_from_track_ids(
         return []
 
     playlist_profile = build_playlist_profile(
-        playlist_tracks, allow_genre_relaxation=allow_genre_relaxation
+        playlist_tracks,
+        allow_genre_relaxation=allow_genre_relaxation,
+        shape_from_songs=shape_from_songs,
     )
 
     # Built once per request; bounded personalization applied during ranking.
@@ -722,6 +759,7 @@ def get_playlist_recommendations_for_playlist(
         # Only a real playlist earns the relaxation: it is the one list
         # someone has curated to twenty songs of one genre on purpose.
         allow_genre_relaxation=True,
+        shape_from_songs=True,
         # And only a real playlist asks for new artists first: its
         # suggestions are for finding what is not in it yet.
         known_artist_map_share=KNOWN_ARTIST_MAP_SHARE,

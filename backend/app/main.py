@@ -319,7 +319,8 @@ def on_startup():
 
     sync_folder_watch(at_boot=True)
 
-    _rebuild_cooccurrence_if_empty()
+    if not _rebuild_company_without_liked():
+        _rebuild_cooccurrence_if_empty()
     _rebuild_vector_map_if_empty()
 
     # Reclaims stale transcode cache entries (old naming schemes, purged
@@ -345,6 +346,89 @@ def _rebuild_vector_map_if_empty():
         rebuild_vector_map_if_empty()
     except Exception:  # noqa: BLE001
         logging.getLogger(__name__).warning("Could not start the vector map build", exc_info=True)
+
+
+def _rebuild_company_without_liked() -> bool:
+    """Once per install: rebuild "keeps company" without the liked songs.
+
+    The table used to pair every liked song with other liked songs, and the
+    map was built from it, so a server updated to this version would go on
+    suggesting the listener's other favourites until the night's rebuilds.
+    This does both now, in the background, and remembers that it has
+    (app_settings.company_without_liked). An install with nothing liked had
+    nothing written and is only marked. Returns whether a rebuild started.
+    """
+    import threading
+
+    from app.db import SessionLocal
+    from app.models.app_setting import AppSetting
+    from app.models.playlist import Playlist
+    from app.models.playlist_track import PlaylistTrack
+
+    log = logging.getLogger(__name__)
+
+    def mark_done():
+        db = SessionLocal()
+        try:
+            settings = db.query(AppSetting).order_by(AppSetting.id.asc()).first()
+            if settings is None:
+                settings = AppSetting()
+                db.add(settings)
+            settings.company_without_liked = True
+            db.commit()
+        finally:
+            db.close()
+
+    try:
+        db = SessionLocal()
+        try:
+            settings = db.query(AppSetting).order_by(AppSetting.id.asc()).first()
+            if settings is not None and settings.company_without_liked:
+                return False
+            liked_rows = (
+                db.query(PlaylistTrack.id)
+                .join(Playlist, Playlist.id == PlaylistTrack.playlist_id)
+                .filter((Playlist.is_system.is_(True)) | (Playlist.system_key.isnot(None)))
+                .limit(2)
+                .count()
+            )
+        finally:
+            db.close()
+
+        if liked_rows < 2:
+            mark_done()
+            return False
+    except Exception:  # noqa: BLE001
+        log.warning("Could not check the liked-songs pairs; will try at the next boot", exc_info=True)
+        return False
+
+    def run():
+        import time
+
+        from app.services.recommendations.cooccurrence_builder import rebuild_track_cooccurrence_standalone
+        from app.services.recommendations.vector_map import rebuild_vector_map_standalone
+
+        try:
+            if rebuild_track_cooccurrence_standalone().get("skipped"):
+                return  # a migration or another rebuild is running; the next boot tries again
+            # The map may be mid-build from the old pairs (an empty map is
+            # built at boot too); wait for that to finish, then build ours.
+            for _attempt in range(30):
+                outcome = rebuild_vector_map_standalone()
+                if not outcome.get("skipped"):
+                    break
+                time.sleep(20)
+            else:
+                return
+            if outcome.get("error"):
+                return
+            mark_done()
+            log.info("Rebuilt track co-occurrence and the map without the liked-songs playlist")
+        except Exception:  # noqa: BLE001
+            log.warning("Could not rebuild without the liked-songs pairs; will try at the next boot", exc_info=True)
+
+    threading.Thread(target=run, name="company-rebuild", daemon=True).start()
+    return True
 
 
 def _rebuild_cooccurrence_if_empty():

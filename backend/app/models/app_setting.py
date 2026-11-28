@@ -14,6 +14,9 @@ class AppSetting(Base):
     # Set once the existing playlists were turned newest-first (2 Nov 2026);
     # nullable so older installs gain the column at boot and the turn runs.
     playlists_newest_first = Column(Boolean, nullable=True)
+    # Set once the "keeps company" table has been rebuilt without the
+    # liked-songs playlist in it (see main._rebuild_company_without_liked).
+    company_without_liked = Column(Boolean, nullable=True)
     # Watch the music folder and import new files as they land (2 Nov 2026).
     # NOT NULL with a server default, so installs from before it gain the
     # column at boot without a rewrite.

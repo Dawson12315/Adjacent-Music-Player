@@ -93,4 +93,14 @@ class Track(Base):
 
     playlist_tracks = relationship("PlaylistTrack", back_populates="track")
     track_artists = relationship("TrackArtist", back_populates="track", cascade="all, delete-orphan")
-    track_genres = relationship("TrackGenre", back_populates="track", cascade="all, delete-orphan")
+    # In the order they were written, which is main genre first: a track
+    # edit writes the main genre then its sub-genres, the scanner writes the
+    # file's own tag, and the catalogue's follow strongest first. Without an
+    # order the database chose one (SQLite: alphabetical), and "the first
+    # genre" was whichever sorted first.
+    track_genres = relationship(
+        "TrackGenre",
+        back_populates="track",
+        cascade="all, delete-orphan",
+        order_by="TrackGenre.id",
+    )

@@ -1,7 +1,14 @@
 from collections import Counter
+import math
 import random
 
 from app.models.track import Track
+
+# For a real playlist (`shape_from_songs`): how much of its suggestions may
+# come from outside its own genres. A share of the list, at least one seat.
+# A mix is given a little more than a playlist that is one thing.
+OFF_PROFILE_SHARE = 0.15
+OFF_PROFILE_SHARE_MIXED = 0.25
 
 
 def diversify_tracks(
@@ -20,9 +27,31 @@ def diversify_tracks(
     family and a penalty for repeating one. A radio station turns it off —
     a station is one neighbourhood on purpose, and the cap was what let a
     listener's favourites from another family into a house station once
-    five house tracks had been picked."""
+    five house tracks had been picked.
+
+    The same thing happened to playlists. The cap was three or five of a
+    family whatever the playlist held, and a track that shared no family
+    with it was never capped at all, so once the caps were met the rest of
+    the list was whatever was left: a playlist of one artist got six
+    suggestions like it and fourteen of the listener's favourites from
+    elsewhere, each scoring a hundredth of the tracks passed over. For a
+    real playlist (`shape_from_songs` in its profile) the room is now the
+    playlist's own:
+
+    - a family may fill as much of the list as it fills of the playlist
+      (never less than the old cap), so a playlist that is all one thing
+      may be suggested all one thing, and a mix is suggested in its own
+      proportions;
+    - tracks that share no family with the playlist have a small allowance
+      (OFF_PROFILE_SHARE of the list), not the remainder;
+    - a settled playlist (`genre_restriction_relaxed`) keeps that many
+      seats back for them, so the neighbour it was promised can land. If
+      nothing qualifies, the seats go to the playlist's own kind.
+    """
     family_counts = playlist_profile.get("family_counts", Counter())
     is_multi_cluster = bool(playlist_profile.get("is_multi_cluster", False))
+    song_shape = bool(playlist_profile.get("shape_from_songs", False)) and diversify_families
+    tracks_per_family = playlist_profile.get("tracks_per_family") or Counter()
 
     artist_counts = Counter()
     album_counts = Counter()
@@ -36,6 +65,9 @@ def diversify_tracks(
     track_count = max(int(playlist_profile.get("track_count", 0)), 1)
 
     focused_playlist = unique_family_count <= 2 or track_count <= 8
+    if song_shape:
+        # The profile has already said what the playlist is, from its songs.
+        focused_playlist = bool(playlist_profile.get("focused_playlist", False)) or track_count <= 8
     # Relaxed (a long one-genre playlist): the family cap of an ordinary
     # playlist, so the off-genre picks the ranking let through have room.
     relaxed = bool(playlist_profile.get("genre_restriction_relaxed", False))
@@ -44,6 +76,24 @@ def diversify_tracks(
     base_max_family_repeat = 5 if focused_playlist and not relaxed else 3
     if not diversify_families:
         base_max_family_repeat = None
+
+    off_profile_seats = None
+    on_profile_seats = None
+    if song_shape:
+        share = OFF_PROFILE_SHARE_MIXED if is_multi_cluster else OFF_PROFILE_SHARE
+        off_profile_seats = max(1, math.ceil(max_results * share))
+        if relaxed:
+            on_profile_seats = max(max_results - off_profile_seats, 0)
+    selected_profile_counts = Counter()
+
+    def family_room(family, base):
+        """How many picks of a family the list has room for."""
+        if base is None or not song_shape or not family:
+            return base
+        songs = sum(tracks_per_family.values())
+        if not songs:
+            return base
+        return max(base, math.ceil(max_results * tracks_per_family.get(family, 0) / songs))
 
     rng = random.Random(f"diversify:{playlist_id}:{refresh}")
 
@@ -74,7 +124,14 @@ def diversify_tracks(
             return cached
 
         valid = [f for f in families_of(track) if f in family_counts]
-        answer = max(valid, key=lambda f: family_counts[f]) if valid else None
+        if song_shape:
+            # What the candidate itself is: its own first family that some
+            # of the playlist's songs are, before one the playlist only
+            # mentions. A pop song with a rock sub-genre takes a pop seat,
+            # not a rock one, or a mixed playlist's rock seats go to pop.
+            answer = next((f for f in valid if f in tracks_per_family), valid[0] if valid else None)
+        else:
+            answer = max(valid, key=lambda f: family_counts[f]) if valid else None
         family_by_track_id[track.id] = answer
         return answer
 
@@ -114,9 +171,23 @@ def diversify_tracks(
         if (
             max_family_repeat is not None
             and primary_family
-            and selected_family_counts[primary_family] >= max_family_repeat
+            and selected_family_counts[primary_family] >= family_room(primary_family, max_family_repeat)
         ):
             return False
+
+        # A real playlist: what shares nothing with it has an allowance, and
+        # a settled one holds that many seats back from its own kind. Both
+        # stand only while the family caps do; the last pass fills the list
+        # with the best of whatever is left.
+        if song_shape and max_family_repeat is not None:
+            if primary_family is None and selected_profile_counts["off"] >= off_profile_seats:
+                return False
+            if (
+                primary_family is not None
+                and on_profile_seats is not None
+                and selected_profile_counts["on"] >= on_profile_seats
+            ):
+                return False
 
         return True
 
@@ -137,6 +208,7 @@ def diversify_tracks(
 
         if fam:
             selected_family_counts[fam] += 1
+        selected_profile_counts["on" if fam else "off"] += 1
 
         if cluster_family:
             selected_cluster_counts[cluster_family] += 1
