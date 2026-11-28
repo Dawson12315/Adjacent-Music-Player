@@ -239,8 +239,10 @@
  * and the app stays dark. The catalogue — names, dates, the duck's dress — is
  * src/theme/themes.js; `data-theme` on <html> picks the block.
  *
- * None of these reaches into the green arc, and src/theme/noGreen.test.js
- * refuses a block that does.
+ * Green is a calendar colour only. No year-round block is green and none may
+ * be added; three calendar blocks wear it (spring and easter the brand's own
+ * soft green, Lily Pad; stpatrick its holiday green for the one day), and
+ * src/theme/noGreen.test.js refuses green in every other block.
  */
 :root[data-theme="ultraviolet"] {
   --blue-100: #E6DEFF; --blue-300: #B9A6FF; --blue: #8A6BFF; --blue-600: #6F4FE6; --blue-700: #593CC0;
@@ -270,12 +272,47 @@
   --field: #0A0B0E; --field-raised: #101217; --surface: #161920; --surface-hover: #1C2028; --surface-active: #222731; --surface-inset: #0D0F13;
   --art-1: linear-gradient(140deg, #3A4254, #6B7590); --art-2: linear-gradient(140deg, #2F3A52, #5C6E95); --art-3: linear-gradient(140deg, #4A4660, #7F7AA0); --art-4: linear-gradient(140deg, #3E4A5E, #6E809A); --art-5: linear-gradient(140deg, #55495A, #8A7E90); --art-6: linear-gradient(140deg, #4B5068, #7D84A5); --art-7: linear-gradient(140deg, #5A4A52, #8E7A86); --art-8: linear-gradient(140deg, #4C5560, #7F8A98); --art-9: linear-gradient(140deg, #5C5440, #9A8E6E); --art-10: linear-gradient(140deg, #3C3E58, #6C6E95);
 }
+:root[data-theme="garnet"] {
+  --blue-100: #FFDEDE; --blue-300: #FF9E9E; --blue: #F25555; --blue-600: #D63D3D; --blue-700: #AE2E2E;
+  --blue-wash: rgba(242, 85, 85, 0.08); --blue-wash-strong: rgba(242, 85, 85, 0.16); --blue-border: rgba(242, 85, 85, 0.32); --blue-glow: rgba(242, 85, 85, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(242, 85, 85, 0.22);
+  --field: #120A0A; --field-raised: #1B1010; --surface: #241616; --surface-hover: #2D1C1C; --surface-active: #352222; --surface-inset: #150C0C;
+  --art-1: linear-gradient(140deg, #9A1F2A, #F25555); --art-2: linear-gradient(140deg, #B8303A, #FF7A7A); --art-3: linear-gradient(140deg, #7A1F3A, #C8455A); --art-4: linear-gradient(140deg, #B85338, #F0916B); --art-5: linear-gradient(140deg, #8B3A86, #C86BC0); --art-6: linear-gradient(140deg, #A63C63, #E0748F); --art-7: linear-gradient(140deg, #B5761F, #FFC93C); --art-8: linear-gradient(140deg, #6A1F2A, #B84A55); --art-9: linear-gradient(140deg, #9C4A20, #E88A50); --art-10: linear-gradient(140deg, #5A2A40, #9A5A78);
+}
+:root[data-theme="orchid"] {
+  --blue-100: #FADFFF; --blue-300: #EFA9F8; --blue: #E06BF0; --blue-600: #C24FD6; --blue-700: #9C3DAE;
+  --blue-wash: rgba(224, 107, 240, 0.08); --blue-wash-strong: rgba(224, 107, 240, 0.16); --blue-border: rgba(224, 107, 240, 0.32); --blue-glow: rgba(224, 107, 240, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(224, 107, 240, 0.22);
+  --field: #100A12; --field-raised: #18101C; --surface: #201626; --surface-hover: #281C30; --surface-active: #30223A; --surface-inset: #130C16;
+  --art-1: linear-gradient(140deg, #8B3A9E, #E06BF0); --art-2: linear-gradient(140deg, #6A3BAE, #A76BF0); --art-3: linear-gradient(140deg, #A63C8A, #F07CC8); --art-4: linear-gradient(140deg, #4F3FBE, #8A6BFF); --art-5: linear-gradient(140deg, #9B3C78, #D97AB0); --art-6: linear-gradient(140deg, #7F3FA8, #C98BF5); --art-7: linear-gradient(140deg, #A63C63, #E0748F); --art-8: linear-gradient(140deg, #5A3FB0, #9A80FF); --art-9: linear-gradient(140deg, #B04A9A, #F090E0); --art-10: linear-gradient(140deg, #3B4BC8, #6E7BFF);
+}
+:root[data-theme="glacier"] {
+  --blue-100: #E0F4FF; --blue-300: #A3DDFF; --blue: #62C6FF; --blue-600: #3FA9E8; --blue-700: #2F88C0;
+  --blue-wash: rgba(98, 198, 255, 0.08); --blue-wash-strong: rgba(98, 198, 255, 0.16); --blue-border: rgba(98, 198, 255, 0.32); --blue-glow: rgba(98, 198, 255, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(98, 198, 255, 0.22);
+  --field: #080C11; --field-raised: #0E131A; --surface: #141A23; --surface-hover: #1A212D; --surface-active: #202836; --surface-inset: #0B0F15;
+  --art-1: linear-gradient(140deg, #1F6FB8, #62C6FF); --art-2: linear-gradient(140deg, #2F6BC8, #7FB4FF); --art-3: linear-gradient(140deg, #3A5A9A, #8FC0F0); --art-4: linear-gradient(140deg, #4F5A88, #9FB0D8); --art-5: linear-gradient(140deg, #2A4F8A, #5FA0E0); --art-6: linear-gradient(140deg, #4F3FBE, #8A6BFF); --art-7: linear-gradient(140deg, #556070, #A0B4CC); --art-8: linear-gradient(140deg, #1B4FD8, #5A96F0); --art-9: linear-gradient(140deg, #46507A, #8890C8); --art-10: linear-gradient(140deg, #3B4BC8, #7E8BFF);
+}
+:root[data-theme="mocha"] {
+  --blue-100: #F8E9DC; --blue-300: #EBC7A8; --blue: #D9A074; --blue-600: #BF8558; --blue-700: #9A6A44;
+  --blue-wash: rgba(217, 160, 116, 0.08); --blue-wash-strong: rgba(217, 160, 116, 0.16); --blue-border: rgba(217, 160, 116, 0.32); --blue-glow: rgba(217, 160, 116, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(217, 160, 116, 0.22);
+  --field: #100C09; --field-raised: #19130F; --surface: #211A15; --surface-hover: #2A211B; --surface-active: #322821; --surface-inset: #130F0B;
+  --art-1: linear-gradient(140deg, #7A5238, #D9A074); --art-2: linear-gradient(140deg, #8A5A30, #E0A860); --art-3: linear-gradient(140deg, #6A4038, #B87A68); --art-4: linear-gradient(140deg, #9C5A20, #E8A040); --art-5: linear-gradient(140deg, #5A3A30, #A07860); --art-6: linear-gradient(140deg, #8A4A3A, #D08A70); --art-7: linear-gradient(140deg, #7A3A50, #B87090); --art-8: linear-gradient(140deg, #6A5A40, #B8A078); --art-9: linear-gradient(140deg, #B5761F, #F0C060); --art-10: linear-gradient(140deg, #5A3A50, #9A7090);
+}
+:root[data-theme="midnight"] {
+  --blue-100: #D6E4FF; --blue-300: #8AB4FF; --blue: #2F7CFF; --blue-600: #1964E3; --blue-700: #1450BC;
+  --blue-wash: rgba(47, 124, 255, 0.08); --blue-wash-strong: rgba(47, 124, 255, 0.16); --blue-border: rgba(47, 124, 255, 0.32); --blue-glow: rgba(47, 124, 255, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(47, 124, 255, 0.22);
+  --field: #000000; --field-raised: #07080A; --surface: #0D0F13; --surface-hover: #14171D; --surface-active: #1A1E26; --surface-inset: #030304;
+  --art-1: linear-gradient(140deg, #1B4FD8, #2F7CFF); --art-2: linear-gradient(140deg, #2560E8, #4E8CFF); --art-3: linear-gradient(140deg, #3B4BC8, #6E7BFF); --art-4: linear-gradient(140deg, #4F3FBE, #8A6BFF); --art-5: linear-gradient(140deg, #6A3BAE, #A76BF0); --art-6: linear-gradient(140deg, #8B3A86, #C86BC0); --art-7: linear-gradient(140deg, #A63C63, #E0748F); --art-8: linear-gradient(140deg, #B85338, #F0916B); --art-9: linear-gradient(140deg, #B5761F, #FFC93C); --art-10: linear-gradient(140deg, #8A6B22, #D6B24A);
+}
 :root[data-theme="spring"] {
-  --blue-100: #FFE0EC; --blue-300: #FFB3CC; --blue: #F07CB0; --blue-600: #D9609A; --blue-700: #B84A80;
-  --blue-wash: rgba(240, 124, 176, 0.08); --blue-wash-strong: rgba(240, 124, 176, 0.16); --blue-border: rgba(240, 124, 176, 0.32); --blue-glow: rgba(240, 124, 176, 0.22);
-  --shadow-glow-blue: 0 8px 28px rgba(240, 124, 176, 0.22);
-  --field: #0E0A12; --field-raised: #161020; --surface: #1E1628; --surface-hover: #261E32; --surface-active: #2E253C; --surface-inset: #110D16;
-  --art-1: linear-gradient(140deg, #C86BC0, #F0A0E0); --art-2: linear-gradient(140deg, #A76BF0, #D0B0FF); --art-3: linear-gradient(140deg, #6E7BFF, #A0C8FF); --art-4: linear-gradient(140deg, #4E8CFF, #8ED0FF); --art-5: linear-gradient(140deg, #E0748F, #FFB0C0); --art-6: linear-gradient(140deg, #B97BF5, #E0C0FF); --art-7: linear-gradient(140deg, #D6B24A, #FFE08A); --art-8: linear-gradient(140deg, #8A6BFF, #C8B0FF); --art-9: linear-gradient(140deg, #2F7CFF, #7FB4FF); --art-10: linear-gradient(140deg, #F0916B, #FFC0A0);
+  --blue-100: #EAF6E6; --blue-300: #CBE8C4; --blue: #A6D89B; --blue-600: #7FBF78; --blue-700: #5E9C5C;
+  --blue-wash: rgba(166, 216, 155, 0.08); --blue-wash-strong: rgba(166, 216, 155, 0.16); --blue-border: rgba(166, 216, 155, 0.32); --blue-glow: rgba(166, 216, 155, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(166, 216, 155, 0.22);
+  --field: #0A0F0B; --field-raised: #101711; --surface: #161F18; --surface-hover: #1C271E; --surface-active: #222F25; --surface-inset: #0C120D;
+  --art-1: linear-gradient(140deg, #5E9C5C, #A6D89B); --art-2: linear-gradient(140deg, #C86BC0, #F0A0E0); --art-3: linear-gradient(140deg, #E0748F, #FFB0C0); --art-4: linear-gradient(140deg, #7FBF78, #CBE8C4); --art-5: linear-gradient(140deg, #A76BF0, #D0B0FF); --art-6: linear-gradient(140deg, #D6B24A, #FFE08A); --art-7: linear-gradient(140deg, #4E8CFF, #8ED0FF); --art-8: linear-gradient(140deg, #6FAF7A, #B5E0A8); --art-9: linear-gradient(140deg, #F0916B, #FFC0A0); --art-10: linear-gradient(140deg, #B97BF5, #E0C0FF);
 }
 :root[data-theme="summer"] {
   --blue-100: #DCEFFF; --blue-300: #8FCBFF; --blue: #3FA7FF; --blue-600: #2688E0; --blue-700: #1C6DB8;
@@ -325,6 +362,48 @@
   --shadow-glow-blue: 0 8px 28px rgba(255, 79, 121, 0.22);
   --field: #120A0E; --field-raised: #1B1016; --surface: #24161E; --surface-hover: #2D1C26; --surface-active: #35222E; --surface-inset: #150C11;
   --art-1: linear-gradient(140deg, #A63C63, #E0748F); --art-2: linear-gradient(140deg, #C2485C, #FF8AA0); --art-3: linear-gradient(140deg, #B8405A, #F07C96); --art-4: linear-gradient(140deg, #8B3A86, #C86BC0); --art-5: linear-gradient(140deg, #9A2F55, #D06084); --art-6: linear-gradient(140deg, #7A3A70, #B46AB0); --art-7: linear-gradient(140deg, #D05A6A, #FFA0A8); --art-8: linear-gradient(140deg, #6A3BAE, #A76BF0); --art-9: linear-gradient(140deg, #B04050, #E87A8A); --art-10: linear-gradient(140deg, #A04A78, #D890C0);
+}
+:root[data-theme="easter"] {
+  --blue-100: #EAF6E6; --blue-300: #CBE8C4; --blue: #A6D89B; --blue-600: #7FBF78; --blue-700: #5E9C5C;
+  --blue-wash: rgba(166, 216, 155, 0.08); --blue-wash-strong: rgba(166, 216, 155, 0.16); --blue-border: rgba(166, 216, 155, 0.32); --blue-glow: rgba(166, 216, 155, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(166, 216, 155, 0.22);
+  --field: #0C0A13; --field-raised: #13101D; --surface: #1A1627; --surface-hover: #211C31; --surface-active: #28223B; --surface-inset: #0F0D17;
+  --art-1: linear-gradient(140deg, #5E9C5C, #A6D89B); --art-2: linear-gradient(140deg, #C86BC0, #F0A0E0); --art-3: linear-gradient(140deg, #D6B24A, #FFE08A); --art-4: linear-gradient(140deg, #4E8CFF, #8ED0FF); --art-5: linear-gradient(140deg, #E0748F, #FFB0C0); --art-6: linear-gradient(140deg, #8A6BFF, #C8B0FF); --art-7: linear-gradient(140deg, #7FBF78, #CBE8C4); --art-8: linear-gradient(140deg, #B97BF5, #E0C0FF); --art-9: linear-gradient(140deg, #F0916B, #FFC0A0); --art-10: linear-gradient(140deg, #A76BF0, #D0B0FF);
+}
+:root[data-theme="musicday"] {
+  --blue-100: #F0E0FF; --blue-300: #D6A8FF; --blue: #B866FF; --blue-600: #9A4BE0; --blue-700: #7B3AB8;
+  --blue-wash: rgba(184, 102, 255, 0.08); --blue-wash-strong: rgba(184, 102, 255, 0.16); --blue-border: rgba(184, 102, 255, 0.32); --blue-glow: rgba(184, 102, 255, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(184, 102, 255, 0.22);
+  --field: #0D0A14; --field-raised: #14101E; --surface: #1B1628; --surface-hover: #231C33; --surface-active: #2A223D; --surface-inset: #100C18;
+  --art-1: linear-gradient(140deg, #6A3BAE, #B866FF); --art-2: linear-gradient(140deg, #A63C8A, #FF5CA8); --art-3: linear-gradient(140deg, #1B4FD8, #4E8CFF); --art-4: linear-gradient(140deg, #4F3FBE, #8A6BFF); --art-5: linear-gradient(140deg, #9B3C78, #F07CC8); --art-6: linear-gradient(140deg, #3B4BC8, #6E7BFF); --art-7: linear-gradient(140deg, #7F3FA8, #C98BF5); --art-8: linear-gradient(140deg, #A63C63, #FF7A9A); --art-9: linear-gradient(140deg, #2F6BC8, #7FB4FF); --art-10: linear-gradient(140deg, #8B3A9E, #E06BF0);
+}
+:root[data-theme="diwali"] {
+  --blue-100: #FFDCEC; --blue-300: #FF96C4; --blue: #F0489A; --blue-600: #D33480; --blue-700: #AC2868;
+  --blue-wash: rgba(240, 72, 154, 0.08); --blue-wash-strong: rgba(240, 72, 154, 0.16); --blue-border: rgba(240, 72, 154, 0.32); --blue-glow: rgba(240, 72, 154, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(240, 72, 154, 0.22);
+  --field: #120A10; --field-raised: #1B1018; --surface: #241620; --surface-hover: #2D1C29; --surface-active: #352231; --surface-inset: #150C13;
+  --art-1: linear-gradient(140deg, #A62868, #F0489A); --art-2: linear-gradient(140deg, #B5761F, #FFB03C); --art-3: linear-gradient(140deg, #6A3BAE, #A76BF0); --art-4: linear-gradient(140deg, #C4602E, #FF9A3C); --art-5: linear-gradient(140deg, #8B3A86, #C86BC0); --art-6: linear-gradient(140deg, #9C5A20, #FFC860); --art-7: linear-gradient(140deg, #A63C63, #E0748F); --art-8: linear-gradient(140deg, #7A1F5A, #C8459A); --art-9: linear-gradient(140deg, #B85338, #F0916B); --art-10: linear-gradient(140deg, #4F3FBE, #8A6BFF);
+}
+:root[data-theme="duckday"] {
+  --blue-100: #E0F2FF; --blue-300: #A6DBFF; --blue: #5DBEFF; --blue-600: #3A9FE6; --blue-700: #2B7FBE;
+  --blue-wash: rgba(93, 190, 255, 0.08); --blue-wash-strong: rgba(93, 190, 255, 0.16); --blue-border: rgba(93, 190, 255, 0.32); --blue-glow: rgba(93, 190, 255, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(93, 190, 255, 0.22);
+  --field: #080C12; --field-raised: #0E131B; --surface: #141A25; --surface-hover: #1A2130; --surface-active: #20283A; --surface-inset: #0B0F16;
+  --art-1: linear-gradient(140deg, #1F6FB8, #5DBEFF); --art-2: linear-gradient(140deg, #2F6BC8, #7FB4FF); --art-3: linear-gradient(140deg, #B5761F, #FFC93C); --art-4: linear-gradient(140deg, #3A5A9A, #8FC0F0); --art-5: linear-gradient(140deg, #4F5A88, #9FB0D8); --art-6: linear-gradient(140deg, #8A6B22, #FFDC7A); --art-7: linear-gradient(140deg, #1B4FD8, #5A96F0); --art-8: linear-gradient(140deg, #4F3FBE, #8A6BFF); --art-9: linear-gradient(140deg, #2A4F8A, #5FA0E0); --art-10: linear-gradient(140deg, #556070, #A0B4CC);
+}
+:root[data-theme="lunar"] {
+  --blue-100: #FFE0DA; --blue-300: #FF9C8C; --blue: #F2503C; --blue-600: #D63B28; --blue-700: #AE2E1E;
+  --blue-wash: rgba(242, 80, 60, 0.08); --blue-wash-strong: rgba(242, 80, 60, 0.16); --blue-border: rgba(242, 80, 60, 0.32); --blue-glow: rgba(242, 80, 60, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(242, 80, 60, 0.22);
+  --field: #130908; --field-raised: #1C0F0D; --surface: #251513; --surface-hover: #2E1B18; --surface-active: #36211E; --surface-inset: #160B0A;
+  --art-1: linear-gradient(140deg, #9A1F1F, #F2503C); --art-2: linear-gradient(140deg, #B5761F, #FFD166); --art-3: linear-gradient(140deg, #B8303A, #FF7A6A); --art-4: linear-gradient(140deg, #8A6B22, #E8B43C); --art-5: linear-gradient(140deg, #7A1F3A, #C8455A); --art-6: linear-gradient(140deg, #B85338, #F0916B); --art-7: linear-gradient(140deg, #A63C63, #E0748F); --art-8: linear-gradient(140deg, #9C5A20, #E8A040); --art-9: linear-gradient(140deg, #6A1F2A, #B84A55); --art-10: linear-gradient(140deg, #8B3A86, #C86BC0);
+}
+:root[data-theme="stpatrick"] {
+  --blue-100: #E2F4E4; --blue-300: #A9DEB0; --blue: #5FBF6A; --blue-600: #3F9F4D; --blue-700: #2F7F3C;
+  --blue-wash: rgba(95, 191, 106, 0.08); --blue-wash-strong: rgba(95, 191, 106, 0.16); --blue-border: rgba(95, 191, 106, 0.32); --blue-glow: rgba(95, 191, 106, 0.22);
+  --shadow-glow-blue: 0 8px 28px rgba(95, 191, 106, 0.22);
+  --field: #08100A; --field-raised: #0D1710; --surface: #131F16; --surface-hover: #19271C; --surface-active: #1F2F22; --surface-inset: #0A130C;
+  --art-1: linear-gradient(140deg, #2F7F3C, #5FBF6A); --art-2: linear-gradient(140deg, #B5761F, #FFD166); --art-3: linear-gradient(140deg, #3F9F4D, #A9DEB0); --art-4: linear-gradient(140deg, #8A6B22, #E8B43C); --art-5: linear-gradient(140deg, #1F5F2C, #4FAF5A); --art-6: linear-gradient(140deg, #5E9C5C, #A6D89B); --art-7: linear-gradient(140deg, #9C5A20, #E8A040); --art-8: linear-gradient(140deg, #35603F, #7FBF78); --art-9: linear-gradient(140deg, #4E7A3A, #9CCB6A); --art-10: linear-gradient(140deg, #2A6F3A, #6FCF7A);
 }
 
 /* A theme changing under the listener cross-fades; a theme on launch does not. */

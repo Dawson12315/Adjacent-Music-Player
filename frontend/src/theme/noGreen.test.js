@@ -1,8 +1,11 @@
 /**
- * Green is the one colour the brand does not wear. Every theme palette —
- * in the catalogue and in tokens.css — is read here and refused if any
- * colour sits in the green arc. The single exception is the `--success`
- * status token, which is pinned by value and is not a theme's to change.
+ * Green is a calendar colour only. No year-round theme is green, and none
+ * may be. Three calendar themes wear it, marked `green` in the catalogue:
+ * Spring and Easter the brand's own soft green, St Patrick's its holiday
+ * green. Every other palette — in the catalogue and in tokens.css — is
+ * read here and refused if any colour sits in the green arc. The one other
+ * green is the `--success` status token, which is pinned by value and is
+ * not a theme's to change.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -41,22 +44,45 @@ export function isGreen(hex) {
 
 const HEX = /#[0-9a-fA-F]{6}\b/g;
 
-describe("never green", () => {
-  it("has no green in the catalogue's accents or grounds", () => {
+/** The only themes allowed green: calendar themes, never a base colour. */
+const GREEN = THEMES.filter((theme) => theme.green).map((theme) => theme.id);
+
+describe("green is a calendar colour only", () => {
+  it("allows green to three calendar themes and to no year-round one", () => {
+    expect(GREEN).toEqual(["spring", "easter", "stpatrick"]);
+    for (const theme of THEMES.filter((item) => item.green)) {
+      expect(theme.kind, `${theme.id} is a base colour`).not.toBe("year");
+    }
+    expect(THEMES.filter((theme) => theme.kind === "year")).toHaveLength(10);
+  });
+
+  it("has no green in any other theme's accent or ground", () => {
     for (const theme of THEMES) {
+      if (GREEN.includes(theme.id)) continue;
       expect(isGreen(theme.accent), `${theme.id} accent ${theme.accent}`).toBe(false);
       expect(isGreen(theme.ground), `${theme.id} ground ${theme.ground}`).toBe(false);
     }
   });
 
-  it("has no green in any theme block of tokens.css", () => {
+  it("has no green in any other theme block of tokens.css", () => {
     const blocks = [...tokens.matchAll(/:root\[data-theme="([a-z]+)"\]\s*\{([^}]*)\}/g)];
     expect(blocks.length).toBe(THEMES.length - 1);
     for (const [, id, body] of blocks) {
+      if (GREEN.includes(id)) continue;
       for (const hex of body.match(HEX) || []) {
         expect(isGreen(hex), `${id}: ${hex}`).toBe(false);
       }
     }
+  });
+
+  it("gives Spring and Easter the brand's soft green, and St Patrick's its own", () => {
+    const accentOf = (id) => new RegExp(`:root\\[data-theme="${id}"\\][^}]*--blue: (#[0-9A-Fa-f]{6});`).exec(tokens)?.[1];
+    expect(accentOf("spring")).toBe("#A6D89B");
+    expect(accentOf("easter")).toBe("#A6D89B");
+    expect(accentOf("stpatrick")).toBe("#5FBF6A");
+    // Soft: nowhere near the saturation of a streaming-app green.
+    expect(hexToHsl("#A6D89B").s).toBeLessThan(0.5);
+    expect(hexToHsl("#5FBF6A").s).toBeLessThan(0.5);
   });
 
   it("keeps the one status green exactly where it is, and nowhere a theme can reach", () => {

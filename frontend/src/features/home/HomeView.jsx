@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { getGreeting, useHomeData } from "./useHomeData";
 import { dayLineFor } from "../../theme/themes";
+import { useTheme } from "../../contexts/ThemeContext";
 import { Artwork } from "../../components/Artwork";
 import { DuckMark } from "../../components/DuckMark";
 import { Icon } from "../../components/Icon";
@@ -27,7 +28,9 @@ export function HomeView() {
   const { playlists, albumArtworkMap, artists, albums, trackCount } = useLibrary();
   const { playTrack, playStation, deleteStationById } = usePlayer();
   // "Happy Halloween." on the day itself, never for a whole season.
-  const dayLine = dayLineFor();
+  // The newer days greet only an app that is wearing them.
+  const worn = useTheme()?.theme?.id;
+  const dayLine = dayLineFor(new Date(), worn);
   const navigate = useNavigate();
   const home = useHomeData();
 

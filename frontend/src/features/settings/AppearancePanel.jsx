@@ -1,22 +1,45 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { DuckMark } from "../../components/DuckMark";
 import { useTheme } from "../../contexts/ThemeContext";
 import { useTransientMessage } from "../../hooks/useTransientMessage";
-import { THEMES, windowLabel } from "../../theme/themes";
+import { getHealth } from "../../services/healthService";
+import { THEMES, serverAccepts, windowLabel } from "../../theme/themes";
+
+// What the server said its version was, kept between visits to the page so
+// the newer swatches do not arrive a moment after the rest every time.
+let knownApiVersion = null;
 
 /**
  * Settings → Appearance: the theme the account wears on every device.
  *
- * Thirteen swatches — Adjacent, four year-round colours, eight that follow
+ * Twenty-four swatches — ten year-round colours and fourteen that follow
  * the calendar — a switch to let the seasons take over, and one for the
  * southern hemisphere. A seasonal theme picked here is worn all year; with
  * the seasons followed, the pick is what the app wears between them.
+ *
+ * The eleven added after the first thirteen can only be saved by a server
+ * that knows them, so an older server is offered the first thirteen and a
+ * line saying there are more.
  */
 export function AppearancePanel() {
   const theming = useTheme();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useTransientMessage();
+  const [apiVersion, setApiVersion] = useState(knownApiVersion);
+
+  useEffect(() => {
+    let alive = true;
+    getHealth()
+      .then((health) => {
+        knownApiVersion = health.apiVersion;
+        if (alive) setApiVersion(health.apiVersion);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   if (!theming) return null;
   const { theme, prefs, calendarTheme, setPreferences } = theming;
@@ -33,11 +56,15 @@ export function AppearancePanel() {
     }
   }
 
-  const yearRound = THEMES.filter((item) => item.kind === "year");
-  const seasonal = THEMES.filter((item) => item.kind !== "year");
+  // What this server can save, plus the pick itself whatever it is.
+  const offered = THEMES.filter((item) => serverAccepts(item, apiVersion) || prefs.theme === item.id);
+  const held = apiVersion === null ? 0 : THEMES.length - offered.length;
+  const yearRound = offered.filter((item) => item.kind === "year");
+  const seasonal = offered.filter((item) => item.kind !== "year");
 
   const swatch = (item) => {
     const picked = prefs.theme === item.id;
+    const when = windowLabel(item);
     return (
       <button
         key={item.id}
@@ -46,7 +73,7 @@ export function AppearancePanel() {
         onClick={() => save({ theme: item.id })}
         disabled={saving}
         aria-pressed={picked}
-        aria-label={`${item.name}${item.from ? `, ${windowLabel(item)}` : ""}`}
+        aria-label={`${item.name}${when ? `, ${when}` : ""}`}
         title={item.blurb}
       >
         <span className="theme-swatch__dot" style={{ background: item.accent, boxShadow: `0 0 0 3px ${item.ground}` }}>
@@ -57,7 +84,7 @@ export function AppearancePanel() {
           )}
         </span>
         <span className="theme-swatch__name">{item.name}</span>
-        {item.from && <span className="theme-swatch__when">{windowLabel(item)}</span>}
+        {when && <span className="theme-swatch__when">{when}</span>}
         {item.id === "adjacent" && <span className="theme-swatch__when">default</span>}
       </button>
     );
@@ -87,6 +114,11 @@ export function AppearancePanel() {
           <span className="theme-group__label">With the calendar</span>
           <div className="theme-swatches">{seasonal.map(swatch)}</div>
         </div>
+        {held > 0 && (
+          <div className="settings-card__text">
+            {held} more {held === 1 ? "look needs" : "looks need"} a newer server. Update the server and they appear here.
+          </div>
+        )}
 
         <div className="theme-row">
           <button
@@ -103,9 +135,9 @@ export function AppearancePanel() {
           <div>
             <div className="theme-row__title">Follow the seasons</div>
             <div className="theme-row__text">
-              Spring, summer, autumn, winter — and Halloween, the holidays, New Year and Valentine's
-              on their days. Between them the app wears the theme picked above. Right now the calendar
-              would wear <strong>{calendarTheme.name}</strong>.
+              Spring, summer, autumn and winter, with the holidays on their days. Between them the
+              app wears the theme picked above. Right now the calendar would wear{" "}
+              <strong>{calendarTheme.name}</strong>.
             </div>
           </div>
         </div>

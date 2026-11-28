@@ -95,6 +95,66 @@ const DRESSES = {
     <g>
       <path d="M10.77 6.03c0-1.41 1.15-2.44 2.44-2.44.9 0 1.54.51 1.92 1.15.38-.64 1.03-1.15 1.92-1.15 1.28 0 2.44 1.03 2.44 2.44 0 2.56-4.36 5-4.36 5S10.77 8.59 10.77 6.03Z" fill="var(--blue)" />
     </g>
+  ),  // Easter: rabbit ears.
+  ears: (
+    <g>
+      <ellipse cx="17.2" cy="4" rx="1.6" ry="4.4" transform="rotate(-14 17.2 7.6)" fill="#F2F4F8" />
+      <ellipse cx="17.2" cy="4.5" rx=".72" ry="3" transform="rotate(-14 17.2 7.6)" fill="#F07CB0" />
+      <ellipse cx="21.5" cy="3.8" rx="1.6" ry="4.4" transform="rotate(12 21.5 7.4)" fill="#F2F4F8" />
+      <ellipse cx="21.5" cy="4.3" rx=".72" ry="3" transform="rotate(12 21.5 7.4)" fill="#F07CB0" />
+    </g>
+  ),
+  // Music Day: headphones, the cup in the theme's own colour.
+  headphones: (
+    <g>
+      <path d="M15.5 10.4 Q16.2 4.5 20.3 5.1 Q23.2 5.6 23.9 8.6" stroke="#F2F4F8" strokeWidth="1.3" strokeLinecap="round" fill="none" />
+      <rect x="13.9" y="9.4" width="3.9" height="5.6" rx="1.7" fill="var(--blue)" />
+      <rect x="14.95" y="10.6" width="1.8" height="3.2" rx=".9" fill="rgba(11,14,20,0.5)" />
+    </g>
+  ),
+  // Diwali: a marigold garland.
+  garland: (
+    <g>
+      <circle cx="13.9" cy="16.5" r="1.3" fill="#FF9A2E" />
+      <circle cx="15.5" cy="17.6" r="1.3" fill="#FFD166" />
+      <circle cx="17.3" cy="18.2" r="1.3" fill="#FF9A2E" />
+      <circle cx="19.2" cy="18.3" r="1.3" fill="#FFD166" />
+      <circle cx="20.9" cy="17.9" r="1.3" fill="#FF9A2E" />
+      <circle cx="22.3" cy="17.2" r="1.3" fill="#FFD166" />
+      <circle cx="13.9" cy="16.5" r=".42" fill="#B85338" />
+      <circle cx="17.3" cy="18.2" r=".42" fill="#B85338" />
+      <circle cx="20.9" cy="17.9" r=".42" fill="#B85338" />
+    </g>
+  ),
+  // Duck Day: soap bubbles.
+  bubbles: (
+    <g>
+      <circle cx="24.6" cy="3" r="2.3" fill="rgba(255,255,255,0.18)" stroke="rgba(255,255,255,0.8)" strokeWidth=".4" />
+      <circle cx="28.3" cy="6.7" r="1.45" fill="rgba(255,255,255,0.18)" stroke="rgba(255,255,255,0.8)" strokeWidth=".4" />
+      <circle cx="21.3" cy=".9" r="1.15" fill="rgba(255,255,255,0.18)" stroke="rgba(255,255,255,0.8)" strokeWidth=".4" />
+      <circle cx="23.8" cy="2.2" r=".5" fill="rgba(255,255,255,0.9)" />
+      <circle cx="27.8" cy="6.2" r=".32" fill="rgba(255,255,255,0.9)" />
+    </g>
+  ),
+  // Lunar New Year: a red lantern.
+  lantern: (
+    <g>
+      <path d="M11 -2.6 L11 1.4" stroke="#E8B43C" strokeWidth=".4" />
+      <ellipse cx="11" cy="5" rx="3.1" ry="3.5" fill="#F2503C" />
+      <ellipse cx="11" cy="5" rx="1.45" ry="3.5" fill="none" stroke="rgba(0,0,0,0.2)" strokeWidth=".3" />
+      <rect x="9.3" y="1.1" width="3.4" height="1.05" rx=".3" fill="#FFD166" />
+      <rect x="9.3" y="7.85" width="3.4" height="1.05" rx=".3" fill="#FFD166" />
+      <path d="M11 8.9 L11 11.6 M10.3 9 L10.1 11 M11.7 9 L11.9 11" stroke="#FFD166" strokeWidth=".4" strokeLinecap="round" />
+    </g>
+  ),
+  // St Patrick's: a green hat with a gold buckle. The one green dress, for the one day.
+  hat: (
+    <g>
+      <path d="M15.9 7.7 L16.6 1.1 L22.2 1.1 L22.9 7.7 Z" fill="#5FBF6A" />
+      <path d="M16.08 6 L22.72 6 L22.9 7.7 L15.9 7.7 Z" fill="#0B0E14" />
+      <ellipse cx="19.4" cy="7.75" rx="6.3" ry="1.45" fill="#2F7F3C" />
+      <rect x="18.3" y="5.55" width="2.2" height="2" rx=".25" fill="none" stroke="#FFD166" strokeWidth=".5" />
+    </g>
   ),
 };
 

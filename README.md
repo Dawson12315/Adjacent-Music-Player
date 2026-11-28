@@ -53,10 +53,12 @@ people, each with their own library view, likes and history.
 going: nearby music first, then wider when the seed runs thin. Thumbs steer
 it, stations persist, and the car gets them too.
 
-**Dressed for the season, if you like.** Thirteen looks in Settings →
-Appearance, from the default blue to Halloween and Festive, carried on the
-account so every device matches. "Follow the seasons" is off until you turn
-it on; when it is, the look changes at local midnight as a window begins.
+**Dressed for the season, if you like.** Twenty-four looks in Settings →
+Appearance: ten year-round colours, and fourteen that follow the calendar,
+from the four seasons to Halloween, Festive, Lunar New Year, Easter and
+Diwali. The look is carried on the account so every device matches. "Follow
+the seasons" is off until you turn it on; when it is, the look changes at
+local midnight as a window begins.
 
 **Your listening stays yours.** Plays are counted on your server for your own stats and
 recommendations. Nothing is scrobbled or reported to any outside service.

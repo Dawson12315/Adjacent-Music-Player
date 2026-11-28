@@ -46,3 +46,22 @@ def test_only_the_servers_themes_are_accepted(client):
     health = client.get("/api/health").json()
     assert "themes" in health["capabilities"]
     assert health["api_version"] >= 13
+
+
+def test_the_second_set_of_themes_is_accepted_from_version_20(client):
+    """Five more year-round colours and six more days on the calendar. A
+    client offers them only to a server that says it is at 20 or later."""
+    _admin(client)
+    assert client.get("/api/health").json()["api_version"] >= 20
+    for theme in ("garnet", "orchid", "glacier", "mocha", "midnight", "duckday", "lunar", "stpatrick", "easter", "musicday", "diwali"):
+        saved = client.patch("/api/auth/me/preferences", json={"theme": theme})
+        assert saved.status_code == 200, (theme, saved.text)
+        assert saved.json()["theme"] == theme
+
+
+def test_no_year_round_theme_is_called_green():
+    """Green is for three calendar themes only; the list has no base green."""
+    from app.services.themes import THEME_IDS
+
+    assert len(THEME_IDS) == 24 and len(set(THEME_IDS)) == 24
+    assert not {"green", "mint", "emerald", "lime", "teal", "forest", "sage"} & set(THEME_IDS)
