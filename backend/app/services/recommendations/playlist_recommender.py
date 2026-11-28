@@ -18,7 +18,7 @@ from app.services.recommendations.ranking import rank_candidates
 from app.services.recommendations.retrieval import retrieve_candidates
 from app.services.recommendations.rec_cache import get_or_build
 from app.services.recommendations.user_taste import build_user_taste_profile
-from app.services.recommendations.utils import build_track_response
+from app.services.track_responses import build_track_responses
 
 
 def _normalize_artist_key(value: str | None) -> str:
@@ -632,10 +632,15 @@ def get_playlist_recommendations_from_track_ids(
         shift = refresh % len(top_tracks)
         top_tracks = top_tracks[shift:] + top_tracks[:shift]
 
+    # The same answer a track gets everywhere else, artwork included: a client
+    # that draws these rows from the answer alone (the phone) has nowhere
+    # else to find the cover.
+    responses = build_track_responses(db, top_tracks)
+
     if debug:
         recommendation_payload = []
 
-        for track in top_tracks:
+        for track, response in zip(top_tracks, responses):
             merged_meta = meta_by_track_id.get(track.id, {})
             track_debug = dict(all_debug_by_track_id.get(track.id, {}))
 
@@ -655,7 +660,7 @@ def get_playlist_recommendations_from_track_ids(
 
             recommendation_payload.append(
                 {
-                    "track": build_track_response(track).model_dump(),
+                    "track": response.model_dump(),
                     "debug": track_debug,
                 }
             )
@@ -674,7 +679,7 @@ def get_playlist_recommendations_from_track_ids(
             "recommendations": recommendation_payload,
         }
 
-    return [build_track_response(track) for track in top_tracks]
+    return responses
 
 
 def get_playlist_recommendations_for_playlist(

@@ -154,6 +154,16 @@ def two_playlists(client, db_session_factory):
     # One genre across the lot, so the genre retriever has candidates; the
     # genre map is cached for the session, so it is rebuilt after seeding.
     _credit(db_session_factory, ids, "Recs", genre="RecycleGenre")
+    from app.models.album_artwork import AlbumArtwork
+    from app.services.track_responses import normalize_album_key
+
+    db = db_session_factory()
+    try:
+        for name in ("Rec Album 0", "Rec Album 1"):
+            db.add(AlbumArtwork(album_name=name, album_key=normalize_album_key(name), artwork_path=f"/uploads/albums/{name[-1]}.jpg"))
+        db.commit()
+    finally:
+        db.close()
     from app.services.recommendations.rec_cache import invalidate_library_caches
 
     invalidate_library_caches()
@@ -181,6 +191,21 @@ def test_playlist_members_are_never_suggested_back(client, two_playlists):
     assert not set(suggested) & set(ids[:2])
 
 
+def test_suggestions_carry_their_album_artwork(client, two_playlists):
+    # The phone draws a suggestion from this answer alone. Without the cover
+    # in it, every row showed the placeholder.
+    _ids, first, _ = two_playlists
+    rows = client.get(f"/api/playlists/{first}/recommendations", params={"limit": 20}).json()
+    assert rows, "the fixture library must produce suggestions"
+    for row in rows:
+        expected = f"/uploads/albums/{row['album'][-1]}.jpg"
+        assert row["artwork_path"] == expected and row["album_artwork_path"] == expected, row
+        assert row["album_artist"] == "Recs"
+
+    debugged = client.get(f"/api/playlists/{first}/recommendations", params={"limit": 20, "debug": True}).json()
+    assert all(item["track"]["artwork_path"] for item in debugged["recommendations"])
+
+
 def test_recycling_holds_the_shown_rows_out_of_that_playlist_only(client, db_session_factory, two_playlists):
     ids, first, second = two_playlists
     shown = _recommended_ids(client, first)
@@ -191,6 +216,7 @@ def test_recycling_holds_the_shown_rows_out_of_that_playlist_only(client, db_ses
         json={"shown_track_ids": shown, "refresh": 1, "limit": 20},
     )
     assert recycled.status_code == 200, recycled.text
+    assert all(row["artwork_path"] for row in recycled.json())
 
     assert not set(_recommended_ids(client, first)) & set(shown)
     # The other playlist still gets them.
