@@ -47,3 +47,35 @@ describe("sidebar layout", () => {
     expect(block(".sidebar > *")).toMatch(/flex:\s*none/);
   });
 });
+
+/**
+ * A station card must fill its column.
+ *
+ * On Home's "Recent stations" rail the card is a button inside a wrapper
+ * (the wrapper also holds the remove button). A button is as wide as its
+ * contents unless told otherwise, so a station with a long name — "Wasted
+ * Days and Wasted Nights radio" — made its card and the cover inside it
+ * nearly twice the column's width, and the next card was drawn on top of
+ * it. Like the sidebar above, jsdom lays nothing out and every unit test
+ * passes either way; this holds the declaration the fix is.
+ */
+describe("station cards on the rail", () => {
+  const pages = readFileSync(resolve(globalThis.process.cwd(), "src/styles/pages.css"), "utf8");
+
+  it("found the stylesheet", () => {
+    expect(pages.length).toBeGreaterThan(0);
+  });
+
+  it("makes the card as wide as its column, not as wide as its name", () => {
+    const at = pages.indexOf(".station-card__wrap > .station-card {");
+    expect(at, "the rule should exist in pages.css").toBeGreaterThan(-1);
+    const rule = pages.slice(at, pages.indexOf("}", at));
+    expect(rule).toMatch(/width:\s*100%/);
+    expect(rule).toMatch(/min-width:\s*0/);
+  });
+
+  it("is the shape that rule is written for: a button inside the wrapper", () => {
+    const home = readFileSync(resolve(globalThis.process.cwd(), "src/features/home/HomeView.jsx"), "utf8");
+    expect(home).toMatch(/className="station-card__wrap">\s*<button\s+className="entity-card station-card"/);
+  });
+});

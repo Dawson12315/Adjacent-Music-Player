@@ -1216,7 +1216,13 @@
 .station-page__section { margin-bottom: var(--space-3); }
 
 /* A station card can be removed from the rail; the control sits on the corner. */
-.station-card__wrap { position: relative; flex: none; }
+.station-card__wrap { position: relative; flex: none; min-width: 0; }
+/* The card is a button inside the wrap (which also holds the remove
+   button), and a button is as wide as what is in it unless told otherwise:
+   a long station name made its card, and the cover inside it, wider than
+   the column and laid it over the next one. It fills its column instead,
+   and the name is cut with an ellipsis like every other card's. */
+.station-card__wrap > .station-card { width: 100%; min-width: 0; }
 .station-card__remove {
   position: absolute;
   top: 8px;
