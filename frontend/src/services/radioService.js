@@ -63,9 +63,17 @@ export async function getStationNext(stationId, { limit = 20, excludeIds = [], s
  * Where the station was left: its lineup from the track the listener got
  * to, onward. `resumable` is false when the station has never played or it
  * has been ten days since it last did; an older server answers 404.
+ *
+ * `unplayed` asks for only what radio has not played this listener in the
+ * last two days, for starting the station again: the song they were on when
+ * they left has been heard, and so has anything another station has played
+ * since. Without it the lineup is whole, which is what reading the reasons
+ * for a queue already in hand wants. A server from before API 22 ignores
+ * the word and answers whole.
  */
-export async function getStationLineup(stationId, options) {
-  const data = await apiClient.get(`/api/radio/stations/${stationId}/lineup`, options);
+export async function getStationLineup(stationId, { unplayed = false, ...options } = {}) {
+  const request = unplayed ? { ...options, params: { ...(options.params || {}), unplayed: 1 } } : options;
+  const data = await apiClient.get(`/api/radio/stations/${stationId}/lineup`, request);
   return {
     station: data?.station ?? null,
     tracks: stationTracks(data?.tracks),

@@ -113,3 +113,20 @@ describe("feedback", () => {
     window.removeEventListener(STATIONS_CHANGED_EVENT, heard);
   });
 });
+
+describe("when a station adds songs", () => {
+  it("asks for more when three or fewer are left and repeat is off", async () => {
+    const { REFILL_AHEAD, stationWantsMore } = await import("./radio");
+    expect(REFILL_AHEAD).toBe(3);
+    expect(stationWantsMore({ ahead: 4 })).toBe(false);
+    expect(stationWantsMore({ ahead: 3 })).toBe(true);
+    expect(stationWantsMore({ ahead: 0 })).toBe(true);
+  });
+
+  it("asks for nothing while repeat is on, or when it does not know where it is", async () => {
+    const { stationWantsMore } = await import("./radio");
+    expect(stationWantsMore({ ahead: 0, repeatOn: true })).toBe(false);
+    expect(stationWantsMore({ ahead: undefined })).toBe(false);
+    expect(stationWantsMore()).toBe(false);
+  });
+});

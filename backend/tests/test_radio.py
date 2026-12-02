@@ -604,19 +604,24 @@ def test_a_thumbed_up_track_is_a_seed_but_not_banished(client, db_session_factor
     original = radio._recommend
 
     def spy(db, seed_ids, user_id, excluded, limit, refresh=0, **kw):
-        captured["seeds"] = list(seed_ids)
-        captured["excluded"] = set(excluded)
+        # The first asking: later ones are the station letting played tracks back.
+        captured.setdefault("seeds", list(seed_ids))
+        captured.setdefault("excluded", set(excluded))
         return original(db, seed_ids, user_id, excluded, limit, refresh=refresh, **kw)
 
     monkeypatch.setattr(radio, "_recommend", spy)
     db = db_session_factory()
     try:
         row = db.query(RadioStation).filter(RadioStation.id == station["id"]).one()
+        # What radio has played this listener lately is kept out whatever it
+        # is (the tests before this one played some of it); that is not the
+        # rule under test.
+        held = radio.held_track_ids(db, radio_library["user_id"])
         radio.next_batch(db, row, radio_library["user_id"])
     finally:
         db.close()
     assert liked in captured["seeds"]
-    assert seed in captured["excluded"] and liked not in captured["excluded"]
+    assert seed in captured["excluded"] and liked not in captured["excluded"] - held
 
 
 def test_less_of_the_seeds_own_artist_on_a_track_station_keeps_their_catalogue_out(client, db_session_factory, radio_library):

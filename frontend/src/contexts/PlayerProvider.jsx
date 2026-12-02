@@ -24,8 +24,9 @@ import {
 } from "../services/radioService";
 import {
   EXHAUSTED_STATION_NOTICE,
+  STATION_REPEAT_NOTICE,
   RADIO_UNAVAILABLE_NOTICE,
-  REFILL_AHEAD,
+  stationWantsMore,
   STATION_GONE_NOTICE,
   announceStationsChanged,
   feedbackState,
@@ -240,6 +241,10 @@ export function PlayerProvider({ children }) {
             return 0;
           }
           notify("Couldn't reach your server for the station's next tracks.");
+          // A request that was lost does not count as the asking for this
+          // list: the next change of track asks again, so a station does
+          // not run to its last song and stop for one missed answer.
+          refillAskedForRef.current = null;
           return 0;
         } finally {
           if (refillRef.current === run) refillRef.current = null;
@@ -512,12 +517,12 @@ export function PlayerProvider({ children }) {
     async (station) => {
       if (!station?.id) return false;
       try {
-        // Where the station was left, if it played in the last ten days: that
-        // continues, from the track the listener got to, without asking the
-        // recommender again. An older server has no lineup and answers 404.
+        // Where the station was left, if it played in the last ten days: what
+        // is still unplayed of that continues, without asking the recommender
+        // again. An older server has no lineup and answers 404.
         let batch = null;
         try {
-          const lineup = await getStationLineup(station.id);
+          const lineup = await getStationLineup(station.id, { unplayed: true });
           if (lineup.resumable && lineup.tracks.length) batch = lineup;
         } catch (error) {
           if (error?.status === 410) throw error;
@@ -666,7 +671,13 @@ export function PlayerProvider({ children }) {
   const next = useCallback(() => {
     if (queue.length > 0 && queueIndex >= queue.length - 1) {
       // A station does not end at the end of a batch: it is asked for more.
+      // Unless repeat is on, which keeps the list it has: then there is
+      // nothing after the last song, and the reason is said.
       if (isRadioSource(sourceRef.current)) {
+        if (isLoop) {
+          notify(STATION_REPEAT_NOTICE);
+          return;
+        }
         if (currentTrack && !audioRef.current?.ended) events.skipped(currentTrack);
         advancePastEnd({ keepPlaying: isPlaying });
         return;
@@ -682,7 +693,7 @@ export function PlayerProvider({ children }) {
     }
 
     dispatch({ type: "NEXT" });
-  }, [currentTrack, events, audioRef, queue.length, queueIndex, notify, advancePastEnd, isPlaying]);
+  }, [currentTrack, events, audioRef, queue.length, queueIndex, notify, advancePastEnd, isPlaying, isLoop]);
 
   const previous = useCallback(() => {
     const position = audioRef.current?.currentTime ?? 0;
@@ -1032,18 +1043,34 @@ export function PlayerProvider({ children }) {
   const followingRef = useRef(false);
   followingRef.current = handoffPlayingElsewhere;
 
-  // A station is asked for more a few tracks before the queue runs out, so
-  // the next batch is in hand when the last track ends — in this browser,
-  // not in a tab that is only following the device that holds the music.
+  // A station is asked for more when three or fewer tracks are left, so the
+  // next batch is in hand when the last one ends: in this browser, not in a
+  // tab that is only following the device that holds the music, and only
+  // with repeat off (see stationWantsMore). Turning repeat off again asks at
+  // once, if the list ran down while repeat held it.
   useEffect(() => {
     if (!isRadioSource(sourceRef.current) || followingRef.current) return;
     if (queueIndex < 0 || !queue.length) return;
-    if (queue.length - 1 - queueIndex > REFILL_AHEAD) return;
+    if (!stationWantsMore({ ahead: queue.length - 1 - queueIndex, repeatOn: isLoop })) return;
     const key = `${sourceRef.current.source_id}:${queue.length}`;
     if (refillAskedForRef.current === key) return;
     refillAskedForRef.current = key;
     refillStation();
-  }, [queue, queueIndex, refillStation]);
+  }, [queue, queueIndex, refillStation, isLoop]);
+
+  // And said, once, when repeat goes on while a station plays or a station
+  // starts with repeat already on: the list it has is all it will play.
+  const repeatSaidForRef = useRef(null);
+  const stationIdNow = radioStation?.id ?? null;
+  useEffect(() => {
+    if (stationIdNow == null || !isLoop || followingRef.current) {
+      repeatSaidForRef.current = null;
+      return;
+    }
+    if (repeatSaidForRef.current === stationIdNow) return;
+    repeatSaidForRef.current = stationIdNow;
+    notify(STATION_REPEAT_NOTICE);
+  }, [stationIdNow, isLoop, notify]);
 
   const { claim: handoffClaim, reportPosition: handoffReport, isActiveHere: handoffActiveHere, leaseKnown } = handoff;
   handoffClaimRef.current = handoffClaim;

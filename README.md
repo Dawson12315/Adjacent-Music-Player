@@ -51,7 +51,10 @@ people, each with their own library view, likes and history.
 
 **Radio.** Start a station from any track, album or artist and it keeps
 going: nearby music first, then wider when the seed runs thin. Thumbs steer
-it, stations persist, and the car gets them too.
+it, stations persist, and the car gets them too. A song radio has
+played you stays off radio for two days, on that station and your others,
+unless the station has nothing else that belongs on it. A station adds
+songs as it runs low; with repeat on it keeps the list it has, and says so.
 
 **Dressed for the season, if you like.** Twenty-four looks in Settings →
 Appearance: ten year-round colours, and fourteen that follow the calendar,

@@ -57,6 +57,14 @@ describe("the lineup", () => {
     expect(lineup.savedAt).toBe("2026-11-01T10:00:00");
     expect(lineup.tracks[0].id).toBe(9);
   });
+
+  it("is asked for whole when only the reasons are wanted, and without what has played to start again", async () => {
+    api.get.mockResolvedValue({ station: { id: 4 }, tracks: [], resumable: false });
+    await getStationLineup(4);
+    expect(api.get).toHaveBeenLastCalledWith("/api/radio/stations/4/lineup", {});
+    await getStationLineup(4, { unplayed: true });
+    expect(api.get).toHaveBeenLastCalledWith("/api/radio/stations/4/lineup", { params: { unplayed: 1 } });
+  });
 });
 
 describe("plays and feedback", () => {

@@ -189,6 +189,66 @@ describe("a station in the browser", () => {
     expect(screen.getByTestId("index").textContent).toBe("4");
   });
 
+  it("adds nothing while repeat is on, says so once, and carries on when repeat goes off", async () => {
+    await mount();
+    await startTrackRadio([2, 3, 4, 5, 6, 7, 8]);
+    expect(mocks.radio.getStationNext).toHaveBeenCalledTimes(1);
+
+    act(() => api.toggleLoop());
+    await waitFor(() =>
+      expect(mocks.notify).toHaveBeenCalledWith("Repeat is on, so this station won't add more songs. Turn repeat off to keep it going."),
+    );
+    mocks.notify.mockClear();
+
+    // Three left, then none: with repeat on the station keeps the list it has.
+    act(() => api.jumpTo(4));
+    act(() => api.jumpTo(7));
+    await act(async () => {});
+    expect(mocks.radio.getStationNext).toHaveBeenCalledTimes(1);
+    expect(queueIds()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    // Said when repeat went on, not again with every song.
+    expect(mocks.notify).not.toHaveBeenCalled();
+
+    // Next on the last song says why nothing comes, and asks for nothing.
+    await act(async () => {
+      api.next();
+    });
+    expect(mocks.notify).toHaveBeenCalledWith("Repeat is on, so this station won't add more songs. Turn repeat off to keep it going.");
+    expect(mocks.radio.getStationNext).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("index").textContent).toBe("7");
+
+    // Repeat off: it had run down to its last song, so it asks at once.
+    mocks.radio.getStationNext.mockResolvedValueOnce(batch([9, 10, 11]));
+    act(() => api.toggleLoop());
+    await waitFor(() => expect(mocks.radio.getStationNext).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(queueIds()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
+  });
+
+  it("asks again on the next song when the request for more was lost", async () => {
+    await mount();
+    await startTrackRadio([2, 3, 4, 5, 6, 7, 8]);
+    mocks.radio.getStationNext.mockRejectedValueOnce(Object.assign(new Error("offline"), { status: 0 }));
+    act(() => api.jumpTo(4)); // three left: asked, and the answer is lost
+    await waitFor(() => expect(mocks.radio.getStationNext).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.notify).toHaveBeenCalledWith("Couldn't reach your server for the station's next tracks."));
+    expect(queueIds()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+
+    mocks.radio.getStationNext.mockResolvedValueOnce(batch([9, 10]));
+    act(() => api.jumpTo(5)); // the next song: asked again, not left until the list has ended
+    await waitFor(() => expect(mocks.radio.getStationNext).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(queueIds()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+  });
+
+  it("starts a station again with only what has not played", async () => {
+    await mount();
+    mocks.radio.getStationLineup.mockResolvedValueOnce({ station, tracks: [t(5), t(6)].map((track) => ({ ...track, reason: "Close to Fen" })), resumable: true });
+    await act(async () => {
+      await api.playStation(station);
+    });
+    expect(mocks.radio.getStationLineup).toHaveBeenCalledWith(4, { unplayed: true });
+    await waitFor(() => expect(queueIds().slice(0, 2)).toEqual([5, 6]));
+  });
+
   it("continues the station on a skip from the last track instead of saying the list is over", async () => {
     await mount();
     await startTrackRadio([2]);

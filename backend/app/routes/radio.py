@@ -180,15 +180,21 @@ def _radio_tracks(db: Session, pairs) -> list[RadioTrackResponse]:
 @router.get("/radio/stations/{station_id}/lineup", response_model=RadioLineupResponse, tags=["radio"])
 def station_lineup(
     station_id: int,
+    # Only what radio has not played this listener in the last two days:
+    # for a client about to start the station. Without it the lineup is
+    # whole, from the track the listener got to, which is what a client
+    # wants when it is reading the reasons for a queue it already has.
+    unplayed: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Where the station was left: its lineup from the track the listener
     got to, onward, so a client can continue it without asking the
     recommender. Empty when the station has never played, or it has been
-    ten days since it last did."""
+    ten days since it last did; with `unplayed`, also when radio has since
+    played everything that was left."""
     station = _station_or_404(db, station_id, current_user.id)
-    pairs = radio.remaining_lineup(station)
+    pairs = radio.resumable_lineup(db, station, current_user.id) if unplayed else radio.remaining_lineup(station)
     tracks = _radio_tracks(db, pairs)
     return RadioLineupResponse(
         station=_station_response(db, station, with_feedback=True),

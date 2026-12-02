@@ -32,6 +32,17 @@ export function radioFeedbackAvailableFor({ apiVersion = 0 } = {}) {
 /** How many tracks are left to play when the station is asked for more. */
 export const REFILL_AHEAD = 3;
 
+/**
+ * Whether it is time to ask the station for more: `ahead` songs are left
+ * after the one playing, and repeat is off. With repeat on a station keeps
+ * the list it has: a song that repeats and a list that grows are two
+ * different wishes, and repeat is the listener saying which. Asked at
+ * three, so the list never gets shorter than that while the server answers.
+ */
+export function stationWantsMore({ ahead, repeatOn = false } = {}) {
+  return !repeatOn && Number.isFinite(ahead) && ahead <= REFILL_AHEAD;
+}
+
 /** The seed payload for a station from a track, an album or an artist. */
 export function stationSeedFor({ track = null, album = null, artist = null } = {}) {
   if (track?.id != null) return { seed_type: "track", seed_track_id: track.id };
@@ -157,5 +168,7 @@ export function announceStationsChanged() {
 }
 
 export const EXHAUSTED_STATION_NOTICE = "That station has played everything it can find for now.";
+/** Said once when repeat goes on while a station plays, or a station starts with repeat on. */
+export const STATION_REPEAT_NOTICE = "Repeat is on, so this station won't add more songs. Turn repeat off to keep it going.";
 export const RADIO_UNAVAILABLE_NOTICE = "Radio needs a newer Adjacent server.";
 export const STATION_GONE_NOTICE = "That station is gone: its seed is no longer in your library.";

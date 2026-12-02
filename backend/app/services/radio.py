@@ -101,6 +101,18 @@ ARTIST_SEED_SAMPLE = 40
 EXTRA_SEEDS = 10
 MEMORY = 200
 MEMORY_RELAXED = 50
+# How long a track radio has played is kept off radio: on the station that
+# played it and on every other station of the same listener's. A listener who
+# starts three stations in an evening is one person hearing one evening of
+# music, and the same song twice in it is a repeat whichever station it came
+# from. It comes back sooner only when the station has nothing else that
+# belongs on it (see next_batch).
+HOLD_HOURS = 48
+# When that happens, what played longest ago comes back first: the hold is
+# shortened a step at a time, not dropped. The last step is as short as it
+# gets while the library has anything else to play: a song from the last
+# hour comes back only when everything else has.
+HOLD_STEPS_HOURS = (24, 6, 1)
 RECENT_STATIONS = 12
 # How long a station keeps its lineup, so coming back continues it; and how
 # much of the lineup is kept, the newest end. The lineup is also what the
@@ -390,6 +402,15 @@ def remaining_lineup(station: RadioStation) -> list[tuple[int, str | None]]:
     return [(int(row["track_id"]), row.get("reason")) for row in rows[position:]]
 
 
+def resumable_lineup(db: Session, station: RadioStation, user_id: int) -> list[tuple[int, str | None]]:
+    """What is left of the lineup that radio has not played this listener
+    in the last two days: on this station (the track they were on when they
+    left has been heard) or on another since. Coming back to a station
+    carries on with what is new, or with a fresh batch when none of it is."""
+    held = held_track_ids(db, user_id)
+    return [(track_id, reason) for track_id, reason in remaining_lineup(station) if track_id not in held]
+
+
 def _advance_lineup(station: RadioStation, track_ids: list[int]) -> None:
     """The listener reached these tracks: the position moves to the furthest
     of them, looking forward from where the listener is, so a track the
@@ -638,10 +659,36 @@ def remembered_track_ids(db: Session, station: RadioStation, limit: int = MEMORY
     return [row[0] for row in rows]
 
 
+def radio_plays_since(db: Session, user_id: int, since: datetime) -> dict[int, datetime]:
+    """{track_id: when radio last played it} for this listener, on any of
+    their stations, since `since`."""
+    station_ids = [row[0] for row in db.query(RadioStation.id).filter(RadioStation.user_id == user_id).all()]
+    played: dict[int, datetime] = {}
+    for chunk in _chunks(station_ids):
+        rows = (
+            db.query(RadioStationPlay.track_id, func.max(RadioStationPlay.played_at))
+            .filter(RadioStationPlay.station_id.in_(chunk), RadioStationPlay.played_at >= since)
+            .group_by(RadioStationPlay.track_id)
+            .all()
+        )
+        for track_id, played_at in rows:
+            if track_id not in played or played_at > played[track_id]:
+                played[track_id] = played_at
+    return played
+
+
+def held_track_ids(db: Session, user_id: int, now: datetime | None = None, hours: float = HOLD_HOURS) -> set[int]:
+    """The tracks radio has played this listener in the last `hours`."""
+    now = now or datetime.utcnow()
+    return set(radio_plays_since(db, user_id, now - timedelta(hours=hours)))
+
+
 def record_plays(db: Session, station: RadioStation, track_ids: list[int]) -> int:
     """The client says these played. Only tracks the library has count, and
-    a track already remembered moves to the front rather than doubling up,
-    so the memory is MEMORY distinct tracks. Returns how many were taken."""
+    a track already remembered moves to the front rather than doubling up.
+    The memory is the newest MEMORY distinct tracks, and everything from the
+    last HOLD_HOURS however many that is: a long day on one station is more
+    than MEMORY tracks, and each of them is held. Returns how many were taken."""
     wanted = list(dict.fromkeys(int(track_id) for track_id in track_ids))
     existing: set[int] = set()
     if wanted:
@@ -670,6 +717,7 @@ def record_plays(db: Session, station: RadioStation, track_ids: list[int]) -> in
         db.query(RadioStationPlay).filter(
             RadioStationPlay.station_id == station.id,
             RadioStationPlay.id.notin_(keep_ids),
+            RadioStationPlay.played_at < now - timedelta(hours=HOLD_HOURS),
         ).delete(synchronize_session=False)
     db.commit()
     return len(taken)
@@ -977,6 +1025,11 @@ def next_batch(
     handed_out = [int(row["track_id"]) for row in lineup_rows]
     client_excluded = set(int(track_id) for track_id in (exclude_track_ids or []))
     first_batch = not memory and not handed_out and not client_excluded
+    # What radio has played this listener in the last two days, on this
+    # station or any other of theirs, and when.
+    now = datetime.utcnow()
+    played_at = radio_plays_since(db, user_id, now - timedelta(hours=HOLD_HOURS))
+    held = set(played_at)
 
     own_ids = {track.id for track in material.own}
     material_seed_ids = {track.id for track in material.seeds}
@@ -1009,8 +1062,13 @@ def next_batch(
         # but never the seed itself, which is the station.
         return track_id in material_seed_ids or artist_of.get(track_id, "") not in less_artists
 
-    def build(memory_ids: list[int], handed_ids: list[int]):
-        excluded = set(memory_ids) | set(handed_ids) | client_excluded | less
+    def build(memory_ids, handed_ids, hold, already=frozenset(), want_total=None, with_opener=True):
+        """A batch from the seed's own material and its neighbours, keeping
+        out what the station remembers, what it has handed out, and what is
+        on `hold`. `already` is what an earlier pass chose: kept out, and
+        counted toward the artist caps and the seed's own share."""
+        settled = set(memory_ids) | set(handed_ids) | client_excluded | less | set(already)
+        excluded = settled | set(hold)
         if station.seed_type == "track":
             # The seed itself stays out of the body; a thumbed-up track is
             # a seed for the recommender's sake only and may come round
@@ -1026,7 +1084,7 @@ def next_batch(
         chosen_own: list[tuple[int, str | None]] = []
         neighbours: list[tuple[int, str | None]] = []
         seen: set[int] = set()
-        per_artist: Counter = Counter()
+        per_artist: Counter = Counter(artist_of[track_id] for track_id in already if artist_of.get(track_id))
         for candidate in candidates:
             track_id = candidate["id"]
             if track_id in seen or track_id in excluded:
@@ -1052,17 +1110,28 @@ def next_batch(
             chosen_own.append((track.id, material.own_label.get(track.id, f"From {own_name}")))
 
         opener: list[tuple[int, str | None]] = []
-        want = limit
-        if first_batch:
+        want = limit if want_total is None else want_total
+        if first_batch and with_opener:
             if station.seed_type == "track":
                 opener = [(seed_ids[0], "The track you started from")]
             elif chosen_own:
                 opener = [chosen_own.pop(0)]
+            else:
+                # Every track of the album or artist is on hold (they have
+                # been playing on other stations). A new station still opens
+                # with one of them: that is what was asked for.
+                for track in material.own:
+                    if track.id not in settled and own_allowed(track.id):
+                        opener = [(track.id, material.own_label.get(track.id, f"From {own_name}"))]
+                        break
             want -= len(opener)
 
         # The opener counts toward the album's or artist's share; the seed
         # track is the station itself, not its artist's share.
-        own_quota = own_share - (len(opener) if station.seed_type != "track" else 0)
+        own_used = sum(
+            1 for track_id in already if track_id in own_ids and not (station.seed_type == "track" and track_id in material_seed_ids)
+        )
+        own_quota = own_share - own_used - (len(opener) if station.seed_type != "track" else 0)
         own_take = min(max(0, own_quota), len(chosen_own), want)
         others_take = min(len(neighbours), want - own_take)
         # Short of neighbours: the seed's own material fills in, a little
@@ -1071,32 +1140,17 @@ def next_batch(
         body = _interleave(chosen_own[:own_take], neighbours[:others_take])
         return opener + body, excluded, per_artist
 
-    batch, excluded, per_artist = build(memory, handed_out)
-    if len(batch) < limit and (len(memory) > MEMORY_RELAXED or len(handed_out) > MEMORY_RELAXED):
-        batch, excluded, per_artist = build(memory[:MEMORY_RELAXED], handed_out[-MEMORY_RELAXED:])
+    batch, excluded, per_artist = build(memory, handed_out, held)
 
     thin = False
     reach = None
     have = {track_id for track_id, _ in batch}
-    if len(batch) < limit:
-        thin = True
-        seed_families = _families_of(seeds)
-        # The map first: the nearest tracks the station has not played, in
-        # order of nearness. Only past those does the station fall back to
-        # the genre families, which are the same idea at far lower
-        # resolution.
-        steps = [
-            (REACH_NEAR, lambda: _near_ids(db, query, (limit - len(batch)) * 12, excluded | have | own_ids, corrections, blend), f"Near {own_name}", True),
-            (REACH_GENRE, lambda: _ids_in_families(db, seed_families), f"Shares a genre with {own_name}", False),
-            (
-                REACH_ARTIST,
-                lambda: _ids_in_families(db, _families_of(material.own) - seed_families),
-                f"Further afield from {own_name}",
-                False,
-            ),
-            (REACH_LISTENER, lambda: _ids_in_families(db, _listener_families(db, user_id) - seed_families), "From what you play most", False),
-            (REACH_LIBRARY, lambda: _library_ids(db), "Somewhere else in your library", False),
-        ]
+    seed_families = _families_of(seeds)
+
+    def fill(steps) -> None:
+        """Reach for more, a step at a time, until the batch is full: tracks
+        that are not being kept out, under the artist caps."""
+        nonlocal reach
         for name, load, reason, ordered in steps:
             if len(batch) >= limit:
                 break
@@ -1113,29 +1167,98 @@ def next_batch(
                 artist_of[track_id] = normalize_artist_name(artist)
             if picked:
                 reach = name
+
     if len(batch) < limit:
-        # The station has played everything its corner of the library holds.
-        # Radio keeps going: the memory is set aside and the pool comes round
-        # again, keeping out only what the client is still holding and what
-        # the listener said no to.
-        keep_out = client_excluded | less | have
-        rounds = (
-            (lambda: _near_ids(db, query, (limit - len(batch)) * 12, keep_out | own_ids, corrections, blend), True),
-            (lambda: _ids_in_families(db, _families_of(seeds)), False),
-            (lambda: _library_ids(db), False),
-        )
-        for load, ordered in rounds:
+        # The map first: the nearest tracks the station has not played, in
+        # order of nearness. These are the station's own kind of music, and
+        # needing them is not the library running thin: the recommender is
+        # asked for a small pool, and the caps on artists take some of it.
+        fill([(REACH_NEAR, lambda: _near_ids(db, query, (limit - len(batch)) * 12, excluded | have | own_ids, corrections, blend), f"Near {own_name}", True)])
+    if len(batch) < limit:
+        thin = True
+        # Then the seed's genre families, which are the same idea at far
+        # lower resolution.
+        fill([(REACH_GENRE, lambda: _ids_in_families(db, seed_families), f"Shares a genre with {own_name}", False)])
+
+    relaxable = bool(held) or len(memory) > MEMORY_RELAXED or len(handed_out) > MEMORY_RELAXED
+    came_back = held | set(memory) | set(handed_out)
+    recent_memory, recent_handed = memory[:MEMORY_RELAXED], handed_out[-MEMORY_RELAXED:]
+    recent = set(recent_memory) | set(recent_handed)
+
+    def come_round(kept: set[int], rounds, counts: Counter) -> None:
+        """Tracks that have played, let back: everything but `kept`, what
+        the client is holding and what the listener said no to. `counts` is
+        how many rows each artist has so far, for the caps."""
+        nonlocal reach
+        keep_out = client_excluded | less | have | kept
+        for load, fresh_reason, ordered in rounds:
             if len(batch) >= limit:
                 break
-            pool = load()
+            pool = load(keep_out)
             if not ordered:
                 pool, ordered = _by_nearness(db, query, pool, corrections, blend)
-            picked = _widen(db, pool, keep_out, less_artists, Counter(), limit - len(batch), ordered=ordered, cap_for=cap_for, station_filter=station_filter)
+            picked = _widen(db, pool, keep_out, less_artists, counts, limit - len(batch), ordered=ordered, cap_for=cap_for, station_filter=station_filter)
             for track_id, artist in picked:
-                batch.append((track_id, f"Back around to {own_name}"))
+                batch.append((track_id, f"Back around to {own_name}" if track_id in came_back else fresh_reason))
                 have.add(track_id)
                 keep_out.add(track_id)
                 artist_of[track_id] = normalize_artist_name(artist)
-            if picked:
+            if any(track_id in came_back for track_id, _ in picked):
                 reach = REACH_AGAIN
+
+    near_again = (lambda keep_out: _near_ids(db, query, (limit - len(batch)) * 12, keep_out | own_ids, corrections, blend), f"Near {own_name}", True)
+    families_again = (lambda keep_out: _ids_in_families(db, seed_families), f"Shares a genre with {own_name}", False)
+    library_again = (lambda keep_out: _library_ids(db), "Somewhere else in your library", False)
+
+    if len(batch) < limit and relaxable:
+        # Nothing else that belongs on this station has gone unplayed: only
+        # now may a track come back before its two days are up, and what
+        # played longest ago comes back first. The hold is shortened a step
+        # at a time, by the recommender and then by the map and the genres,
+        # always keeping out what this station played or handed out most
+        # recently, and under the same caps on artists. Shortening it used
+        # to be the first thing tried when a batch came up short, ahead of
+        # the map and the genres, and all at once: which is how a song came
+        # round again within the hour on a library with thousands of others
+        # to play.
+        thin = True
+        for hours in HOLD_STEPS_HOURS:
+            if len(batch) >= limit:
+                break
+            since = now - timedelta(hours=hours)
+            hold = {track_id for track_id, at in played_at.items() if at >= since}
+            more, _excluded, _per_artist = build(recent_memory, recent_handed, hold, already=have, want_total=limit - len(batch), with_opener=False)
+            for track_id, reason in more:
+                batch.append((track_id, f"Back around to {own_name}" if track_id in came_back else reason))
+                have.add(track_id)
+            if any(track_id in came_back for track_id, _ in more):
+                reach = REACH_AGAIN
+            per_artist.update(artist_of[track_id] for track_id, _ in more if artist_of.get(track_id))
+            come_round(recent | hold, [near_again, families_again], per_artist)
+
+    if len(batch) < limit:
+        # Past what belongs here: tracks that have not played, from further
+        # and further away.
+        thin = True
+        fill(
+            [
+                (
+                    REACH_ARTIST,
+                    lambda: _ids_in_families(db, _families_of(material.own) - seed_families),
+                    f"Further afield from {own_name}",
+                    False,
+                ),
+                (REACH_LISTENER, lambda: _ids_in_families(db, _listener_families(db, user_id) - seed_families), "From what you play most", False),
+                (REACH_LIBRARY, lambda: _library_ids(db), "Somewhere else in your library", False),
+            ]
+        )
+    if len(batch) < limit:
+        # The library has nothing left that radio has not played lately.
+        # Radio keeps going: first with anything but what this station
+        # played or handed out most recently, and then with the memory set
+        # aside altogether, keeping out only what the client is still
+        # holding and what the listener said no to.
+        if recent:
+            come_round(recent, [near_again, families_again, library_again], Counter())
+        come_round(set(), [near_again, families_again, library_again], Counter())
     return _spread_artists(batch[:limit], artist_of), thin, reach
