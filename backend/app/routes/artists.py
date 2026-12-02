@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.db import get_db
 from app.utils.images import read_validated_image
+from app.services.letter_index import letter_index
 from app.services.stream_cache_maintenance import has_room_for_upload
 from app.dependencies.auth import get_current_user, require_admin
 from app.models.artist_artwork import ArtistArtwork
@@ -158,6 +159,26 @@ def list_mobile_artists(
         return items
 
     return page_envelope(items, total, limit, offset)
+
+
+@router.get("/mobile/artists/letters", tags=["mobile"])
+def mobile_artist_letters(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Where each letter begins in `/mobile/artists`, for an A to Z jump.
+
+    Every letter in one answer; `section-index` below answers for one, and
+    reads the whole index each time it is asked.
+    """
+    rows = (
+        db.query(TrackArtist.artist_name.label("artist_name"))
+        .filter(TrackArtist.artist_name.isnot(None))
+        .group_by(TrackArtist.artist_name)
+        .order_by(func.lower(TrackArtist.artist_name))
+        .all()
+    )
+    return {"total": len(rows), "letters": letter_index(row.artist_name for row in rows)}
 
 
 # New endpoint: /mobile/artists/section-index

@@ -22,6 +22,7 @@ from app.services.track_responses import (
     track_load_options,
 )
 from app.routes.artists import page_envelope
+from app.services.letter_index import letter_index
 from app.services.track_order import album_track_order
 
 router = APIRouter()
@@ -169,6 +170,21 @@ def list_mobile_albums(
         return items
 
     return page_envelope(items, total, limit, offset)
+
+
+@router.get("/mobile/albums/letters", tags=["mobile"])
+def mobile_album_letters(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Where each letter begins in `/mobile/albums`, for an A to Z jump.
+
+    Positions are offsets into that list, in its order: `{"M": 2710}` says
+    the first album under M is the one `offset=2710` returns.
+    """
+    grouped, _artist_expr = album_index_query(db)
+    rows = grouped.all()
+    return {"total": len(rows), "letters": letter_index(row.album for row in rows)}
 
 
 @router.get("/mobile/albums/{album_name:path}/tracks", tags=["mobile"])
