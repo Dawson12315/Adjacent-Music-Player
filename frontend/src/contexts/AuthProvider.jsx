@@ -15,9 +15,13 @@ import { onUnauthorized } from "../services/apiClient";
 export function AuthProvider({ children }) {
   const [currentUser, setCurrentUser] = useState(null);
   const [setupRequired, setSetupRequired] = useState(false);
-  // True only when the server was started with SETUP_TOKEN, so the first-run
-  // screen knows to ask for it.
+  // Whether the first-run screen asks for the server's SETUP_TOKEN. A server
+  // from API 23 on always requires it; an older one only when it was set.
   const [setupTokenRequired, setSetupTokenRequired] = useState(false);
+  // False when the server requires a setup token and whoever runs it has not
+  // set one yet: the first account cannot be made until they do, and the
+  // first-run screen says so instead of offering a form that cannot work.
+  const [setupTokenConfigured, setSetupTokenConfigured] = useState(true);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState("");
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -34,6 +38,8 @@ export function AuthProvider({ children }) {
         if (!setupData.admin_exists) {
           setSetupRequired(true);
           setSetupTokenRequired(Boolean(setupData.setup_token_required));
+          // An older server does not say; it is only "not set" when it says so.
+          setSetupTokenConfigured(setupData.setup_token_configured !== false);
           setCurrentUser(null);
           return;
         }
@@ -134,6 +140,7 @@ export function AuthProvider({ children }) {
       isAdmin: currentUser?.role === "admin",
       setupRequired,
       setupTokenRequired,
+      setupTokenConfigured,
       authLoading,
       authError,
       sessionExpired,
@@ -147,6 +154,7 @@ export function AuthProvider({ children }) {
       currentUser,
       setupRequired,
       setupTokenRequired,
+      setupTokenConfigured,
       authLoading,
       authError,
       sessionExpired,

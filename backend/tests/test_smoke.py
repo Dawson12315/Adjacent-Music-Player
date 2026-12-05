@@ -6,6 +6,8 @@ SQLite and PostgreSQL. Anything dialect-specific that drifts between the two
 engines should fail here first.
 """
 
+from tests.conftest import SETUP_TOKEN
+
 
 def test_setup_status_reports_admin_presence(client):
     response = client.get("/api/auth/setup-status")
@@ -18,7 +20,7 @@ def test_admin_bootstrap_or_login_signs_in(client):
     the admin (with the same credentials); either path must end signed in."""
     response = client.post(
         "/api/auth/setup-admin",
-        json={"username": "admin", "password": "test-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"},
     )
 
     if response.status_code != 200:
@@ -127,6 +129,6 @@ def test_listening_event_lands_in_local_hour_bucket(client):
 def test_second_user_cannot_be_bootstrapped_twice(client):
     response = client.post(
         "/api/auth/setup-admin",
-        json={"username": "intruder", "password": "whatever-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "intruder", "password": "whatever-password-1"},
     )
     assert response.status_code in (400, 403, 409)

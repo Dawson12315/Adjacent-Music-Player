@@ -7,9 +7,12 @@ from app.services.themes import DEFAULT_THEME, is_theme
 
 class SetupStatusResponse(BaseModel):
     admin_exists: bool
-    # True when the server requires a SETUP_TOKEN to create the first admin,
-    # so the setup screen knows to ask for one. Never echoes the token itself.
-    setup_token_required: bool = False
+    # The first admin can only be made with the server's SETUP_TOKEN, so the
+    # setup screen always asks for one. Never echoes the token itself.
+    setup_token_required: bool = True
+    # False until whoever runs the server has set SETUP_TOKEN: until then
+    # nobody can make the first admin, and the setup screen says what to do.
+    setup_token_configured: bool = False
 
 
 class UserResponse(BaseModel):

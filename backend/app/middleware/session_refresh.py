@@ -61,8 +61,13 @@ def account_still_good(payload: dict) -> bool:
     — the health poll every client makes. Without this look a deactivated
     account, or one whose password had changed, kept its cookie alive for as
     long as the app stayed open. One query, once per half-life per device.
+
+    The session has to be live as well, and renewing the cookie moves the
+    session's own end on by the same amount: a session that was signed out
+    is never renewed, and one in use never runs out under its cookie.
     """
     from app.db import SessionLocal
+    from app.services.sessions import extend_session, live_session
 
     try:
         user_id = int(payload.get("sub"))
@@ -74,7 +79,10 @@ def account_still_good(payload: dict) -> bool:
         if user is None or not user.is_active:
             return False
         fingerprint = payload.get("pwd")
-        return not fingerprint or fingerprint == password_fingerprint(user.password_hash)
+        if fingerprint and fingerprint != password_fingerprint(user.password_hash):
+            return False
+        session = live_session(db, payload.get("sid"), user.id)
+        return session is not None and extend_session(db, session.id)
     except Exception:  # noqa: BLE001 — a database hiccup is not a reason to renew
         return False
     finally:

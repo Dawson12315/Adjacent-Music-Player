@@ -15,6 +15,7 @@ import os
 
 import pytest
 from sqlalchemy import create_engine, func, inspect, select, text
+from tests.conftest import SETUP_TOKEN
 
 
 class _Params:
@@ -89,7 +90,7 @@ def _seed_source_data(client):
 
     client.post(
         "/api/auth/setup-admin",
-        json={"username": "admin", "password": "test-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"},
     )
     client.post(
         "/api/auth/login",

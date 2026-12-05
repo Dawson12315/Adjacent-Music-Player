@@ -5,7 +5,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { recoverPassword } from "../../services/authService";
 
 export function AuthScreen({ mode }) {
-  const { login, setupAdmin, authError, sessionExpired, setupTokenRequired } = useAuth();
+  const { login, setupAdmin, authError, sessionExpired, setupTokenRequired, setupTokenConfigured } = useAuth();
 
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
@@ -19,6 +19,10 @@ export function AuthScreen({ mode }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isSetup = mode === "setup";
+  // The server will not make its first account until whoever runs it has set
+  // a setup token. Nothing typed here can change that, so the form says what
+  // to do and does not offer a button that can only fail.
+  const awaitingSetupToken = isSetup && setupTokenRequired && !setupTokenConfigured;
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -82,6 +86,13 @@ export function AuthScreen({ mode }) {
             <div className="auth-error">Your session expired. Please sign in again.</div>
           )}
           {authError && !isRecovering && <div className="auth-error">{authError}</div>}
+          {awaitingSetupToken && (
+            <div className="auth-error" role="status">
+              This server has no setup token yet, so its first account cannot be created. Whoever runs
+              the server needs to set <code>SETUP_TOKEN</code> in its configuration (for Docker, in the
+              environment of the backend container), restart it, and reload this page.
+            </div>
+          )}
           {recoveryError && <div className="auth-error">{recoveryError}</div>}
           {recoverySuccess && <div className="settings-success">{recoverySuccess}</div>}
         </div>
@@ -121,13 +132,17 @@ export function AuthScreen({ mode }) {
                   autoComplete="off"
                 />
                 <span className="field__hint">
-                  This server requires the SETUP_TOKEN value from its
-                  configuration to create the first account.
+                  The SETUP_TOKEN value from this server's configuration. It shows
+                  that you are the one running the server.
                 </span>
               </label>
             )}
 
-            <button className="btn btn--primary btn--lg btn--block" type="submit" disabled={isSubmitting}>
+            <button
+              className="btn btn--primary btn--lg btn--block"
+              type="submit"
+              disabled={isSubmitting || awaitingSetupToken}
+            >
               {isSetup ? "Create account" : "Sign in"}
             </button>
 

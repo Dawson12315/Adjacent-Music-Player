@@ -260,6 +260,23 @@ def _wait_for_database():
     raise RuntimeError("Database unreachable at startup") from last_error
 
 
+
+def _clear_ended_sessions() -> None:
+    """Sign-in sessions that ended more than a week ago are of no use to anyone."""
+    from app.db import SessionLocal
+    from app.services.sessions import clear_ended_sessions
+
+    db = SessionLocal()
+    try:
+        removed = clear_ended_sessions(db)
+        if removed:
+            logger.info("Cleared %d sign-in session(s) that ended more than a week ago", removed)
+    except Exception:  # noqa: BLE001 — housekeeping must not stop the server starting
+        logger.exception("Could not clear ended sign-in sessions")
+    finally:
+        db.close()
+
+
 @app.on_event("startup")
 def on_startup():
     ensure_upload_dirs()
@@ -298,6 +315,7 @@ def on_startup():
     sync_model_indexes()
     turn_playlists_newest_first()
     retire_previous_enrichment()
+    _clear_ended_sessions()
 
     # Jobs die with the process; their locks must not survive it.
     release_all_job_locks()

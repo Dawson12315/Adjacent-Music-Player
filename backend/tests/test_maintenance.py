@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 import pytest
+from tests.conftest import SETUP_TOKEN
 
 
 @pytest.fixture()
@@ -250,7 +251,7 @@ def test_a_backup_is_written_before_any_deletion(seeded, library, db_session_fac
 def _sign_in_admin(client):
     client.post(
         "/api/auth/setup-admin",
-        json={"username": "admin", "password": "test-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"},
     )
     response = client.post(
         "/api/auth/login",

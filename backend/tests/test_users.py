@@ -6,13 +6,14 @@ The same file asserts both, keyed off the engine the suite is running on.
 """
 
 import pytest
+from tests.conftest import SETUP_TOKEN
 
 
 @pytest.fixture()
 def admin_client(client):
     client.post(
         "/api/auth/setup-admin",
-        json={"username": "admin", "password": "test-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"},
     )
     login = client.post(
         "/api/auth/login",

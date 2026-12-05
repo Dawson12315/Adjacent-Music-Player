@@ -71,11 +71,20 @@ class Settings(BaseSettings):
     # Set AUTH_COOKIE_SECURE=false for HTTP deployments, true behind TLS.
     auth_cookie_secure: bool | None = None
 
-    # Optional shared secret for first-run admin creation. Unset (the default)
-    # keeps the original behaviour: the first person to reach an admin-less
-    # instance creates the admin. Set it before exposing a fresh install to the
-    # internet, where that race is against scanners rather than housemates.
+    # The secret that proves who is running the server, asked for when the
+    # first admin account is made. Required for that: with it unset the
+    # server starts and runs, but the first admin cannot be created (the
+    # setup page says so, and the request answers 503). It used to be
+    # optional, and an instance without one belonged to whoever reached its
+    # setup page first. Not needed again once an admin exists.
     setup_token: str | None = None
+
+    # How many sign-in requests one client address may make in a minute,
+    # right password or wrong, before the rest are refused without the
+    # account being looked up or a password hashed (services/rate_limit.py).
+    # Password recovery is allowed half as many. Far past what a household
+    # does; lower it for a server on the open internet if you like.
+    login_requests_per_minute: int = 60
 
     # The transcode caches (HLS segments, mobile renditions) are bounded to
     # this many gigabytes across both; the least recently played entries are

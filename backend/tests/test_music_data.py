@@ -6,13 +6,14 @@ from datetime import datetime, timedelta
 import pytest
 
 from tests.test_pass_p import _make_track
+from tests.conftest import SETUP_TOKEN
 
 PREFIX = "/music-data/"
 
 
 @pytest.fixture()
 def admin(client):
-    client.post("/api/auth/setup-admin", json={"username": "admin", "password": "test-password-1"})
+    client.post("/api/auth/setup-admin", json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"})
     assert client.post("/api/auth/login", json={"username": "admin", "password": "test-password-1"}).status_code == 200
     return client
 

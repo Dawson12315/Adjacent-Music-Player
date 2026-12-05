@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.conftest import SETUP_TOKEN
 
 FIXTURES = Path(__file__).parent / "fixtures" / "audio"
 
@@ -15,7 +16,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "audio"
 def admin(client):
     client.post(
         "/api/auth/setup-admin",
-        json={"username": "admin", "password": "test-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"},
     )
     login = client.post(
         "/api/auth/login",

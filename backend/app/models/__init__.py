@@ -22,8 +22,10 @@ from app.models.recommendation_eval_run import RecommendationEvalRun
 from app.models.recommendation_dismissal import RecommendationDismissal
 from app.models.radio_station import RadioStation, RadioStationFeedback, RadioStationPlay
 from app.models.user import User
+from app.models.auth_session import AuthSession
 
 __all__ = [
+    "AuthSession",
     "Track",
     "TrackArtist",
     "TrackGenre",

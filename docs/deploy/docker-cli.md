@@ -22,6 +22,10 @@ services:
       # placeholder, Adjacent's project address is sent instead.
       - MUSICBRAINZ_EMAIL=you@example.com
       - AUTH_SECRET_KEY=PASTE_YOUR_GENERATED_SECRET
+      # Asked for once, when you create the first admin account: it shows the
+      # person at the setup page is the one running the server. A value of your
+      # own, from `openssl rand -hex 16`. Required: without it no admin can be made.
+      - SETUP_TOKEN=PASTE_A_SECOND_SECRET
       # Keep false on plain HTTP. Browsers never send Secure cookies to a
       # http:// LAN address, so true here means you can never sign in.
       - AUTH_COOKIE_SECURE=false

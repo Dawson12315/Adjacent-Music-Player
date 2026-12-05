@@ -191,6 +191,32 @@ describe("Adjacent", () => {
     expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
   });
 
+  it("asks for the server's setup token when making the first account", async () => {
+    stubApi({
+      signedIn: false,
+      overrides: { "/api/auth/setup-status": { admin_exists: false, setup_token_required: true, setup_token_configured: true } },
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText("Create your account")).toBeInTheDocument();
+    expect(screen.getByLabelText(/Setup token/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create account" })).toBeEnabled();
+  });
+
+  it("says what to do, and offers nothing that cannot work, when the server has no setup token yet", async () => {
+    stubApi({
+      signedIn: false,
+      overrides: { "/api/auth/setup-status": { admin_exists: false, setup_token_required: true, setup_token_configured: false } },
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText("Create your account")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("SETUP_TOKEN");
+    expect(screen.getByRole("button", { name: "Create account" })).toBeDisabled();
+  });
+
   it("signs in and reaches the app", async () => {
     stubApi({ signedIn: false });
 

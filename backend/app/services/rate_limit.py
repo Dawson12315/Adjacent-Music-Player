@@ -9,6 +9,8 @@ nothing here needs to survive a restart.
 import threading
 import time
 
+from app.config import settings
+
 # Hard ceiling on tracked keys so an attacker rotating usernames cannot grow
 # the dict without bound. When hit, the oldest windows are dropped first.
 _MAX_TRACKED_KEYS = 10_000
@@ -39,6 +41,25 @@ class FailureRateLimiter:
 
             oldest_in_window = timestamps[0]
             return max(1, int(oldest_in_window + self._window_seconds - now) + 1)
+
+    def consume_attempt(self, key: str) -> int:
+        """Count one attempt against the key, or say how long it must wait.
+
+        For a limit on requests, not on failures: the look and the count are
+        one step, under one lock, so a burst cannot slip through between
+        them. 0 when the attempt is allowed (and has been counted); otherwise
+        the seconds until the key may try again, and nothing is counted.
+        """
+        now = time.monotonic()
+        with self._lock:
+            timestamps = self._prune_key(key, now)
+            if len(timestamps) >= self._max_failures:
+                return max(1, int(timestamps[0] + self._window_seconds - now) + 1)
+            if key not in self._failures and len(self._failures) >= _MAX_TRACKED_KEYS:
+                self._evict_oldest(now)
+            timestamps.append(now)
+            self._failures[key] = timestamps
+            return 0
 
     def record_failure(self, key: str) -> None:
         now = time.monotonic()
@@ -102,3 +123,25 @@ username_login_limiter = FailureRateLimiter(max_failures=50, window_seconds=60 *
 # Recovery codes get the same second tier: 32-bit codes behind a 2 s bcrypt
 # check were only ever limited per source address, which a /64 sidesteps.
 username_recovery_limiter = FailureRateLimiter(max_failures=20, window_seconds=60 * 60)
+
+
+# In front of all of the above: how many sign-in requests one client address
+# may make at all, right password or wrong, counted before the account is
+# looked up or a password is hashed. The limiters above count failures and
+# are read around the password check, which costs a bcrypt each time; without
+# this an address could keep the server hashing as fast as it could ask.
+# Sixty a minute (LOGIN_REQUESTS_PER_MINUTE) is far past anything a household
+# does (every device signing in at once after an update is a dozen) and a
+# hard floor under a flood. Never cleared by a success: a right password
+# does not buy more requests.
+#
+# Keyed on the address the server sees. Behind a reverse proxy that is the
+# proxy's own unless FORWARDED_ALLOW_IPS names it (see docs/internet): left
+# unset there, every client shares this one bucket.
+#
+# Per process, like everything here: Adjacent runs as one.
+login_request_limiter = FailureRateLimiter(max_failures=max(1, settings.login_requests_per_minute), window_seconds=60)
+
+# The same in front of password recovery, which hashes on every request too:
+# half as many, since nobody recovers a password twice a minute.
+recovery_request_limiter = FailureRateLimiter(max_failures=max(1, settings.login_requests_per_minute // 2), window_seconds=60)

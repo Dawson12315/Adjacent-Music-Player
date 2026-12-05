@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 TEMP_PASSWORD_TTL_HOURS = 48
 
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.services.themes import DEFAULT_THEME
@@ -34,6 +34,7 @@ from app.schemas.auth import (
 from app.services.auth import (
     admin_exists,
     create_access_token,
+    decode_access_token,
     get_user_by_username,
     hash_password,
     set_session_cookie,
@@ -41,10 +42,13 @@ from app.services.auth import (
 )
 from app.services.rate_limit import (
     login_limiter,
+    login_request_limiter,
     recovery_limiter,
+    recovery_request_limiter,
     username_login_limiter,
     username_recovery_limiter,
 )
+from app.services.sessions import end_session, end_user_sessions, start_session
 
 logger = logging.getLogger(__name__)
 
@@ -63,9 +67,33 @@ def set_auth_cookie(response: Response, token: str):
     set_session_cookie(response, token)
 
 
+def client_address(request: Request) -> str:
+    """The address the request came from, as the server is allowed to know it.
+
+    Behind a reverse proxy this is the proxy's address unless the proxy is
+    named in FORWARDED_ALLOW_IPS, in which case it is the client's.
+    """
+    return request.client.host if request.client else "unknown"
+
+
 def rate_limit_key(request: Request, username: str) -> str:
-    client_host = request.client.host if request.client else "unknown"
-    return f"{client_host}:{username.strip().lower()}"
+    return f"{client_address(request)}:{username.strip().lower()}"
+
+
+def refuse_a_flood(limiter, request: Request, what: str) -> None:
+    """Count this request against its address, and refuse it past the limit.
+
+    Called first, before the account is looked up or anything is hashed: the
+    point is that a request over the limit costs the server nothing.
+    """
+    retry_after = limiter.consume_attempt(client_address(request))
+    if retry_after:
+        logger.warning("%s refused for %s: too many requests from that address", what, client_address(request))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 def username_key(username: str) -> str:
@@ -142,11 +170,21 @@ def verify_and_consume_recovery_code(user: User, recovery_code: str) -> bool:
 
     return True
 
+def configured_setup_token() -> str | None:
+    """The operator's setup token, or None when none has been set (or only blanks)."""
+    token = (settings.setup_token or "").strip()
+    return token or None
+
+
 @router.get("/auth/setup-status", response_model=SetupStatusResponse)
 def get_setup_status(db: Session = Depends(get_db)):
     return {
         "admin_exists": admin_exists(db),
-        "setup_token_required": bool(settings.setup_token),
+        # Always: the first admin cannot be made without it.
+        "setup_token_required": True,
+        # Whether whoever runs the server has set one yet. Until they have,
+        # nobody can make the first admin, and the setup page says how.
+        "setup_token_configured": configured_setup_token() is not None,
     }
 
 
@@ -165,20 +203,37 @@ def setup_admin(
             detail="Admin account already exists",
         )
 
-    # First-run setup is otherwise first-come-first-served: whoever reaches an
-    # admin-less instance owns it. Harmless on a LAN, a race against scanners
-    # once the app is on the internet. Setting SETUP_TOKEN closes that window;
-    # leaving it unset preserves the original zero-config behaviour.
-    if settings.setup_token:
-        if not secrets.compare_digest(payload.setup_token or "", settings.setup_token):
-            logger.warning(
-                "Rejected setup-admin attempt from %s (bad or missing setup token)",
-                request.client.host if request.client else "unknown",
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="A setup token is required to create the first admin account.",
-            )
+    # Whoever makes the first admin owns the server, so they must show they
+    # are the one running it: the setup token is something only the operator
+    # can have set. It used to be optional, and an instance without one
+    # belonged to whoever reached its setup page first. Now there is no
+    # setup without it: until the operator sets SETUP_TOKEN the answer is a
+    # 503 and no account is made, whoever asks.
+    setup_token = configured_setup_token()
+    if setup_token is None:
+        logger.warning(
+            "Refused setup-admin from %s: SETUP_TOKEN is not set, so the first admin cannot be created yet",
+            client_address(request),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The server operator must configure SETUP_TOKEN before creating the first admin.",
+        )
+
+    # As bytes: compare_digest refuses text that is not ASCII, and what a
+    # stranger types into the field is not the server's to crash on.
+    if not secrets.compare_digest(
+        (payload.setup_token or "").strip().encode("utf-8"),
+        setup_token.encode("utf-8"),
+    ):
+        logger.warning(
+            "Rejected setup-admin attempt from %s (bad or missing setup token)",
+            client_address(request),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A valid setup token is required.",
+        )
 
     existing_user = get_user_by_username(db, username)
     if existing_user:
@@ -209,7 +264,7 @@ def setup_admin(
         request.client.host if request.client else "unknown",
     )
 
-    token = create_access_token(user)
+    token = create_access_token(user, start_session(db, user).id)
     set_auth_cookie(response, token)
 
     return {"user": user}
@@ -222,7 +277,13 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    # Two tiers, treated differently on purpose. The per-address tier is
+    # Before anything else, and before anything that costs: how many sign-in
+    # requests this address has made. Over the limit, the request ends here
+    # with no account looked up and no password hashed.
+    refuse_a_flood(login_request_limiter, request, "Login")
+
+    # Then two tiers that count failures, treated differently on purpose.
+    # The tier keyed on address and username together is
     # checked only after a failed password: behind a proxy that is not
     # trusted to say who the client is, every client shares one address, and
     # ten wrong guesses by anyone used to lock everyone out, the account's
@@ -307,10 +368,12 @@ def login(
             ),
         )
 
+    # (The address's request count is not cleared: a right password does
+    # not buy an address more requests.)
     login_limiter.record_success(limiter_key)
     username_login_limiter.record_success(name_key)
 
-    token = create_access_token(user)
+    token = create_access_token(user, start_session(db, user).id)
     set_auth_cookie(response, token)
 
     return {"user": user}
@@ -324,6 +387,7 @@ def get_me(current_user: User = Depends(get_current_user)):
 @router.patch("/auth/me", response_model=AuthResponse)
 def update_me(
     payload: AccountUpdateRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -352,6 +416,7 @@ def update_me(
 
         current_user.username = new_username
 
+    password_changed = False
     if payload.new_password or payload.confirm_password:
         if not payload.new_password or not payload.confirm_password:
             raise HTTPException(
@@ -369,11 +434,20 @@ def update_me(
         # A real password of their own choosing lifts the temp-password hold.
         current_user.must_change_password = False
         current_user.temp_password_issued_at = None
+        password_changed = True
 
     db.commit()
     db.refresh(current_user)
 
-    token = create_access_token(current_user)
+    # The session this request came in on carries on, under a token that
+    # matches the new name and password. Every other session of the account
+    # is ended: a changed password is the owner saying the old one may have
+    # been somebody else's.
+    session_id = request.state.session_id
+    if password_changed:
+        end_user_sessions(db, current_user.id, keep=session_id)
+
+    token = create_access_token(current_user, session_id)
     set_auth_cookie(response, token)
 
     return {"user": current_user}
@@ -434,6 +508,8 @@ def recover_password(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    refuse_a_flood(recovery_request_limiter, request, "Password recovery")
+
     limiter_key = rate_limit_key(request, payload.username)
     name_key = username_key(payload.username)
     raise_if_rate_limited(recovery_limiter, limiter_key)
@@ -478,10 +554,28 @@ def recover_password(
 
     db.commit()
 
+    # Whoever had a session under the old password is signed out, on the
+    # server and not only by the token no longer matching.
+    end_user_sessions(db, user.id)
+
     return {"message": "Password reset successfully"}
 
 @router.post("/auth/logout")
-def logout(response: Response):
+def logout(
+    response: Response,
+    db: Session = Depends(get_db),
+    access_token: str | None = Cookie(default=None, alias=settings.auth_cookie_name),
+):
+    # The session is ended here, on the server, and that is committed before
+    # anything is said to the client: clearing the cookie only clears the
+    # browser's copy, and a copy taken before signing out used to go on
+    # working until the token's own date. A cookie that is missing, forged,
+    # past its date, or names a session already ended is signed out all the
+    # same: the answer to "sign me out" is never "you are not signed in".
+    payload = decode_access_token(access_token, allow_expired=True) if access_token else None
+    if payload and not payload.get("purpose"):
+        end_session(db, payload.get("sid"))
+
     # Attributes must match set_auth_cookie or some browsers keep the cookie.
     response.delete_cookie(
         key=settings.auth_cookie_name,

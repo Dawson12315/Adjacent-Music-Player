@@ -83,15 +83,16 @@ Two containers and a compose file — you never clone this repo to run it.
 
 2. Save the compose file from the **[Docker CLI guide](docs/deploy/docker-cli.md)**
    as `docker-compose.yml`. Fill in your host's IP address, the path to your
-   music, and a secret from `openssl rand -hex 32`.
+   music, a secret from `openssl rand -hex 32`, and a setup token from
+   `openssl rand -hex 16` (you will be asked for it once, in step 4).
 3. Start it:
 
    ```bash
    docker compose up -d
    ```
 
-4. Open `http://YOUR_IP:5173`, create the admin account, and press
-   **Settings → Scan library now**.
+4. Open `http://YOUR_IP:5173`, create the admin account (it asks for the
+   setup token from step 2), and press **Settings → Scan library now**.
 
 Step-by-step guides for each platform:
 **[Docker CLI](docs/deploy/docker-cli.md)** ·
@@ -178,7 +179,10 @@ by name later.
 
 ### First run
 
-1. Open the frontend and create the admin account.
+1. Open the frontend and create the admin account. The page asks for the
+   `SETUP_TOKEN` you set on the backend: that is how the server knows the
+   person making its first admin is the one running it. With none set, the
+   page says so and no account can be made.
 2. **Settings → Scan library now.** A large library takes a while; watch the
    counts in the sidebar and refresh.
 3. Play something to confirm the music mount and transcoding both work.

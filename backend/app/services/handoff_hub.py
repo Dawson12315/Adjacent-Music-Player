@@ -46,6 +46,14 @@ class HandoffHub:
         self._locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         # (user_id, device_id) -> monotonic time of the last pong (or attach).
         self._last_pong: dict[tuple[int, str], float] = {}
+        # session id -> the sockets opened under that sign-in. A socket is
+        # let in on its session cookie once and then stays open by itself,
+        # so when the session ends (signed out, the account switched off)
+        # somebody has to close it: this is how they are found.
+        self._by_session: dict[str, set[WebSocket]] = defaultdict(set)
+        # The loop the sockets live on, for whoever ends a session from a
+        # thread that is not it (the HTTP routes run in a pool).
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     def lock(self, user_id: int) -> asyncio.Lock:
         return self._locks[user_id]
@@ -55,6 +63,52 @@ class HandoffHub:
         lock = self._locks.get(user_id)
         if lock is not None and not lock.locked() and user_id not in self._sockets:
             del self._locks[user_id]
+
+    # --- sessions -------------------------------------------------------------
+
+    def watch(self, session_id: str, socket: WebSocket) -> None:
+        """Remember that this socket was opened under this sign-in session."""
+        self._loop = asyncio.get_running_loop()
+        self._by_session[session_id].add(socket)
+
+    def unwatch(self, session_id: str, socket: WebSocket) -> None:
+        sockets = self._by_session.get(session_id)
+        if sockets is None:
+            return
+        sockets.discard(socket)
+        if not sockets:
+            del self._by_session[session_id]
+
+    async def end_sessions(self, session_ids: list[str], code: int = 4401) -> int:
+        """Close every socket opened under these sessions. Answers how many."""
+        closed = 0
+        for session_id in session_ids:
+            for socket in list(self._by_session.pop(session_id, ())):
+                try:
+                    await asyncio.wait_for(socket.close(code=code), timeout=SEND_TIMEOUT_S)
+                except Exception:  # noqa: BLE001 — already gone is as good as closed
+                    pass
+                closed += 1
+        return closed
+
+    def end_sessions_from_any_thread(self, session_ids: list[str]) -> None:
+        """The same, asked for from wherever a session was ended.
+
+        Signing out and the admin routes run in a thread pool; the sockets
+        belong to the event loop. Nothing to do when no socket was ever
+        opened, or none under these sessions.
+        """
+        loop = self._loop
+        if loop is None or loop.is_closed() or not any(session_id in self._by_session for session_id in session_ids):
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            loop.create_task(self.end_sessions(list(session_ids)))
+        else:
+            asyncio.run_coroutine_threadsafe(self.end_sessions(list(session_ids)), loop)
 
     # --- sockets --------------------------------------------------------------
 

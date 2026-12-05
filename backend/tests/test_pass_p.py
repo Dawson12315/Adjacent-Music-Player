@@ -11,12 +11,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from tests.conftest import SETUP_TOKEN, session_id_of
 
 
 def _admin(client):
     client.post(
         "/api/auth/setup-admin",
-        json={"username": "admin", "password": "test-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"},
     )
     login = client.post(
         "/api/auth/login",
@@ -102,7 +103,7 @@ def test_ranges_past_the_end_are_clamped_and_responses_are_private(client, db_se
     finally:
         db.close()
 
-    token = create_stream_token(track_id, admin_id)
+    token = create_stream_token(track_id, admin_id, session_id_of(client))
     url = f"/api/tracks/{track_id}/mobile-stream?quality=original"
     headers = {"X-Stream-Token": token}
 

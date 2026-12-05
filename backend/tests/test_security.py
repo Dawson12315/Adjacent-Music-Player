@@ -5,13 +5,14 @@ loudly if a future refactor quietly restores the old behaviour.
 """
 
 import pytest
+from tests.conftest import SETUP_TOKEN, session_id_of
 
 
 @pytest.fixture()
 def signed_in(client):
     client.post(
         "/api/auth/setup-admin",
-        json={"username": "admin", "password": "test-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"},
     )
     login = client.post(
         "/api/auth/login",
@@ -45,7 +46,7 @@ def test_stream_token_is_rejected_as_a_session_cookie(signed_in, db_session_fact
             db.commit()
         track_id = track.id
 
-        stream_token = create_stream_token(track_id=track_id, user_id=me["id"])
+        stream_token = create_stream_token(track_id=track_id, user_id=me["id"], session_id=session_id_of(signed_in))
 
         # Sanity: the token really is valid for the thing it was minted for.
         assert verify_stream_token(stream_token, track_id=track_id, db=db) is True
@@ -82,7 +83,7 @@ def test_password_change_invalidates_other_sessions(client):
 
     client.post(
         "/api/auth/setup-admin",
-        json={"username": "admin", "password": "test-password-1"},
+        json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"},
     )
     client.post(
         "/api/auth/login", json={"username": "admin", "password": "test-password-1"}
@@ -139,9 +140,9 @@ def test_wrong_current_password_is_a_form_error_not_an_expiry(client, signed_in)
     assert client.get("/api/auth/me").status_code == 200
 
 
-def test_tokens_without_a_pwd_claim_are_grandfathered(signed_in):
-    """Deploying the change must not sign existing users out: tokens minted
-    before the claim existed carry no 'pwd' and stay valid."""
+def test_a_token_that_names_no_session_is_refused(signed_in):
+    """A cookie from before sessions existed carries no 'sid'. Nothing on the
+    server could end it, so it is refused and its owner signs in once."""
     from datetime import datetime, timedelta, timezone
 
     import jwt
@@ -151,22 +152,32 @@ def test_tokens_without_a_pwd_claim_are_grandfathered(signed_in):
 
     me = signed_in.get("/api/auth/me").json()
 
-    legacy_token = jwt.encode(
-        {
-            "sub": str(me["id"]),
-            "username": me["username"],
-            "role": me["role"],
-            "exp": datetime.now(timezone.utc) + timedelta(hours=1),
-        },
-        settings.auth_secret_key,
-        algorithm=settings.auth_algorithm,
-    )
+    def token(**extra):
+        return jwt.encode(
+            {
+                "sub": str(me["id"]),
+                "username": me["username"],
+                "role": me["role"],
+                "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+                **extra,
+            },
+            settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+        )
 
     from fastapi.testclient import TestClient
 
-    with TestClient(app) as legacy_client:
-        legacy_client.cookies.set(settings.auth_cookie_name, legacy_token)
-        assert legacy_client.get("/api/auth/me").status_code == 200
+    legacy_client = TestClient(app)
+    legacy_client.cookies.set(settings.auth_cookie_name, token())
+    assert legacy_client.get("/api/auth/me").status_code == 401
+
+    # Nor one that names a session nobody started.
+    legacy_client.cookies.set(settings.auth_cookie_name, token(sid="made-up-session"))
+    assert legacy_client.get("/api/auth/me").status_code == 401
+
+    # The password stamp is still optional: a token for a live session works without it.
+    legacy_client.cookies.set(settings.auth_cookie_name, token(sid=session_id_of(signed_in)))
+    assert legacy_client.get("/api/auth/me").status_code == 200
 
 
 # --------------------------------------------------------------------------
@@ -309,9 +320,9 @@ def test_fresh_temp_password_still_works(client, db_session_factory):
 
 def test_setup_status_reports_token_requirement(client):
     body = client.get("/api/auth/setup-status").json()
-    assert "setup_token_required" in body
-    # Unset in tests, so first-run stays zero-config exactly as before.
-    assert body["setup_token_required"] is False
+    # Always required now; and the tests' server has one set (conftest.py).
+    assert body["setup_token_required"] is True
+    assert body["setup_token_configured"] is True
 
 
 # --------------------------------------------------------------------------

@@ -22,6 +22,16 @@ os.environ.setdefault("AUTH_SECRET_KEY", "adjacent-test-secret-key-0123456789abc
 os.environ.setdefault("MUSIC_LIBRARY_PATH", tempfile.mkdtemp(prefix="adjacent-lib-"))
 os.environ.setdefault("APP_ENV", "development")
 
+# What whoever runs the server sets before the first admin can be made. The
+# tests make their first admin with it; the tests of the token itself take
+# it away or change it.
+SETUP_TOKEN = "adjacent-test-setup-token"
+os.environ.setdefault("SETUP_TOKEN", SETUP_TOKEN)
+
+# The whole suite signs in from one address, hundreds of times a minute. The
+# limit on that is tested on a limiter of its own (test_auth_hardening.py).
+os.environ.setdefault("LOGIN_REQUESTS_PER_MINUTE", "1000000")
+
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -63,3 +73,12 @@ def db_session_factory(fresh_schema):
     from app.db import SessionLocal
 
     return SessionLocal
+
+
+def session_id_of(test_client) -> str:
+    """The sign-in session a test client's cookie names (what a stream token is minted under)."""
+    from app.config import settings
+    from app.services.auth import decode_access_token
+
+    return decode_access_token(test_client.cookies.get(settings.auth_cookie_name))["sid"]
+

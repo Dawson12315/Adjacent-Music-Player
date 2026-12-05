@@ -32,8 +32,10 @@ services:
       # The zone scheduled jobs run in (the scan time in Settings, the
       # nightly backup). Containers are UTC unless told otherwise.
       - TZ=${TZ:-UTC}
-      # Optional. When set, creating the first admin account requires this
-      # value — closes the first-run land grab on a fresh public install.
+      # Required to create the first admin account: the setup page asks for
+      # this value, which shows that the person there is the one running the
+      # server. Without it the server runs but no admin can be made. Any
+      # value of your own (openssl rand -hex 16). Not needed again afterwards.
       - SETUP_TOKEN=${SETUP_TOKEN:-}
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8000/api/health/live"]

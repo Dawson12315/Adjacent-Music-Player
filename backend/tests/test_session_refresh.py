@@ -92,11 +92,15 @@ def _aging_admin_token(db_session_factory) -> str:
 
     db = db_session_factory()
     try:
+        from app.services.sessions import start_session
+
         admin = db.query(User).filter_by(username="admin").one()
         return _expiring_in(
             settings.access_token_expire_minutes * SESSION_REFRESH_AFTER_RATIO - 1,
             sub=str(admin.id),
             pwd=password_fingerprint(admin.password_hash),
+            # A session of its own: a token that names none is refused outright.
+            sid=start_session(db, admin).id,
         )
     finally:
         db.close()
@@ -265,15 +269,18 @@ def test_a_deactivated_account_is_not_renewed_by_a_health_poll(client, db_sessio
 
     db = db_session_factory()
     try:
+        from app.services.sessions import start_session
+
         user = User(username="renew-gone", password_hash="x", role="user", is_active=False)
         db.add(user)
         db.commit()
         uid, fingerprint = user.id, password_fingerprint(user.password_hash)
+        session_id = start_session(db, user).id
     finally:
         db.close()
 
     half_spent = _expiring_in(
-        settings.access_token_expire_minutes * SESSION_REFRESH_AFTER_RATIO - 1, sub=str(uid), pwd=fingerprint
+        settings.access_token_expire_minutes * SESSION_REFRESH_AFTER_RATIO - 1, sub=str(uid), pwd=fingerprint, sid=session_id
     )
     client.cookies.clear()
     response = client.get("/api/health", cookies={settings.auth_cookie_name: half_spent})

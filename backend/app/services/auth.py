@@ -34,7 +34,15 @@ def verify_password(password: str, password_hash: str) -> bool:
     return password_context.verify(password[:72], password_hash)
 
 
-def create_access_token(user: User) -> str:
+def create_access_token(user: User, session_id: str) -> str:
+    """The session cookie's token, for one sign-in session.
+
+    `session_id` is the row in `auth_sessions` this token belongs to (see
+    services/sessions.py). It is required: a token that names no session
+    cannot be ended by signing out, and is refused everywhere.
+    """
+    if not session_id:
+        raise ValueError("A session token must name its session")
     expires_at = datetime.now(timezone.utc) + timedelta(
         minutes=settings.access_token_expire_minutes
     )
@@ -44,6 +52,9 @@ def create_access_token(user: User) -> str:
         "username": user.username,
         "role": user.role,
         "exp": expires_at,
+        # Which sign-in this is. The server ends the session, not the token:
+        # signing out revokes the row, and every copy of the token with it.
+        "sid": session_id,
         # Binds the session to the current password. Tokens minted before this
         # existed simply lack the claim and stay valid until they expire —
         # deploying this must not sign everybody out.
@@ -112,9 +123,10 @@ def session_token_needs_refresh(payload: dict | None, *, now: datetime | None = 
 def reissue_access_token(payload: dict) -> str:
     """The same session, dated from now.
 
-    Every claim but the expiry is carried over, the password fingerprint
-    included: a password changed elsewhere still ends this session, because
-    the fingerprint is what `get_current_user` checks.
+    Every claim but the expiry is carried over: the session id, so that
+    signing out ends this token and the ones it replaced alike, and the
+    password fingerprint, so that a password changed elsewhere still ends
+    it.
     """
     claims = {key: value for key, value in payload.items() if key != "exp"}
     claims["exp"] = datetime.now(timezone.utc) + timedelta(
@@ -128,12 +140,19 @@ def reissue_access_token(payload: dict) -> str:
     )
 
 
-def decode_access_token(token: str) -> dict | None:
+def decode_access_token(token: str, *, allow_expired: bool = False) -> dict | None:
+    """The token's claims, or None if it is not one of ours.
+
+    `allow_expired` is for signing out only: a cookie past its date still
+    names a session, and that session is ended all the same. The signature
+    is checked either way.
+    """
     try:
         return jwt.decode(
             token,
             settings.auth_secret_key,
             algorithms=[settings.auth_algorithm],
+            options={"verify_exp": not allow_expired},
         )
     except jwt.PyJWTError:
         return None

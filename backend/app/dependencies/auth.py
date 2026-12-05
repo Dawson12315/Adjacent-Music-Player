@@ -11,6 +11,7 @@ from app.services.auth import (
     get_user_by_id,
     password_fingerprint,
 )
+from app.services.sessions import live_session
 
 
 # What an account still holding an admin-issued one-time password may do:
@@ -106,6 +107,21 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired — sign in again",
         )
+
+    # The token is only as good as the session it names. Signed out, ended
+    # by a changed password or by an admin, or simply run out: the session's
+    # row says so, and no copy of its token works after that. A token that
+    # names no session at all was issued before sessions existed (or was
+    # never ours) and has to sign in again.
+    session_id = payload.get("sid")
+    if live_session(db, session_id, user.id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired — sign in again",
+        )
+    # For the routes that act on the session itself (a password change keeps
+    # this one and ends the others) and for what is minted under it.
+    request.state.session_id = session_id
 
     if user.must_change_password:
         issued_at = user.temp_password_issued_at

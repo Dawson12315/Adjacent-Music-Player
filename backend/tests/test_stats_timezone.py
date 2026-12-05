@@ -89,7 +89,9 @@ def evening_play(client, db_session_factory):
             db.commit()
             db.refresh(listener)
         listener_id = listener.id
-        token = create_access_token(listener)
+        from app.services.sessions import start_session
+
+        token = create_access_token(listener, start_session(db, listener).id)
         event = ListeningEvent(
             user_id=listener_id, track_id=track_id, event_type="play_started", created_at=stamp
         )

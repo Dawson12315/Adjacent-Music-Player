@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session
 from app.db import engine, get_db
 from app.dependencies.auth import require_admin
 from app.models.user import User
+from app.models.auth_session import AuthSession
+from app.services.sessions import announce_sessions_ended, end_user_sessions
 from app.schemas.users import (
     TempPasswordResponse,
     UserCreatedResponse,
@@ -165,6 +167,12 @@ def update_user(
 
     db.commit()
     db.refresh(user)
+
+    # An account switched off is signed out everywhere, now: its sessions
+    # are ended, and the playback sockets it holds open are closed.
+    if not user.is_active:
+        end_user_sessions(db, user.id)
+
     return user
 
 
@@ -239,8 +247,14 @@ def delete_user(
     db.flush()
 
     username = user.username
+    # The account's sessions go with it, in the same transaction as the rest
+    # (their rows point at the account). Once that is committed, whatever the
+    # account still holds open, a playback socket, is told it is over.
+    session_ids = [row.id for row in db.query(AuthSession.id).filter(AuthSession.user_id == user.id).all()]
+    db.query(AuthSession).filter(AuthSession.user_id == user.id).delete(synchronize_session=False)
     db.delete(user)
     db.commit()
+    announce_sessions_ended(session_ids)
 
     return {
         "deleted": True,
@@ -274,5 +288,8 @@ def reset_user_password(
     user.temp_password_issued_at = datetime.utcnow()
 
     db.commit()
+
+    # A password reset by an admin signs the account out everywhere.
+    end_user_sessions(db, user.id)
 
     return {"temp_password": temp_password}

@@ -39,6 +39,7 @@ from app.models.user import User
 from app.schemas.track import TrackResponse
 from app.schemas.track_edit import TrackUpdate
 from app.services.auth import get_user_by_id
+from app.services.sessions import live_session
 from app.services.stream_cache_maintenance import clear_stream_caches
 from app.services.track_responses import (
     album_artwork_keys,
@@ -1165,7 +1166,7 @@ def replace_primary_artist_credit(db: Session, track: Track, new_artist: str | N
         primary.artist_name = new_artist
 
 
-def create_stream_token(track_id: int, user_id: int) -> str:
+def create_stream_token(track_id: int, user_id: int, session_id: str) -> str:
     expires_at = datetime.now(timezone.utc) + timedelta(
         seconds=STREAM_TOKEN_EXPIRE_SECONDS
     )
@@ -1175,6 +1176,9 @@ def create_stream_token(track_id: int, user_id: int) -> str:
         "track_id": track_id,
         "purpose": "mobile_stream",
         "exp": expires_at,
+        # The sign-in it was minted under. A stream token travels in URLs and
+        # lives an hour; it stops when that session does, not an hour later.
+        "sid": session_id,
     }
 
     return jwt.encode(
@@ -1226,8 +1230,13 @@ def verify_stream_token(token: str, track_id: int, db: Session) -> bool:
         return False
 
     user = get_user_by_id(db, user_id)
+    if not user or not user.is_active:
+        return False
 
-    return bool(user and user.is_active)
+    # Nor its session: signing out, or the session being ended any other
+    # way, stops the streams minted under it. A token that names no session
+    # was minted before sessions existed, and is minted again on asking.
+    return live_session(db, payload.get("sid"), user_id) is not None
 
 
 def _stream_device_id(request: Request) -> str | None:
@@ -1474,6 +1483,7 @@ def stream_track(
 @router.get("/tracks/{track_id}/mobile-stream-token", tags=["tracks"])
 def get_mobile_stream_token(
     track_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -1486,6 +1496,7 @@ def get_mobile_stream_token(
         "token": create_stream_token(
             track_id=track.id,
             user_id=current_user.id,
+            session_id=request.state.session_id,
         )
     }
 

@@ -73,10 +73,10 @@ authority, as the proxy guides set up.
 > on the LAN too; keep the setting on. If it does not, the setting must be
 > `false` for any phone to sign in over a plain-http LAN address.
 
-> Setting up a brand-new install directly on the internet? Also set
-> `SETUP_TOKEN=$(openssl rand -hex 16)` on the backend. Without it, whoever
-> reaches an install that has no admin yet — a scanner, most likely — can
-> claim it. With it, first-run setup asks for that value.
+> A brand-new install needs `SETUP_TOKEN` on the backend before its first
+> admin can be created (`openssl rand -hex 16`), and first-run setup asks for
+> that value. It is what stops whoever reaches an install with no admin yet,
+> a scanner most likely, from claiming it.
 
 
 ## 2. Put a TLS proxy in front
@@ -114,12 +114,39 @@ compose. A port that was never published needs no rule.
 your compose. Remove the mapping, or bind it to loopback —
 `127.0.0.1:8000:8000` — as the [multi-user guide](../multi-user.md) does for Postgres.
 
-## 4. Go-live checklist
+## 4. How signing in is protected
+
+Nothing to switch on; this is what the server does, and the one setting that
+matters to it.
+
+- **A sign-in is a session the server can end.** Signing out ends it on the
+  server, not only in the browser: a copy of the cookie taken beforehand
+  stops working. Changing or recovering a password ends every other session
+  of the account, and an admin switching an account off, resetting its
+  password or removing it ends all of them. Stream links and the playback
+  connection opened under a session stop with it.
+- **The first admin needs the setup token.** See step 1.
+- **Sign-in attempts are limited three ways.** Per account, however many
+  addresses the guesses come from; per address and account together; and,
+  before any password is checked at all, per address: 60 sign-in requests a
+  minute by default (`LOGIN_REQUESTS_PER_MINUTE`), so an address cannot keep
+  the server hashing passwords as fast as it can ask.
+
+The per-address limits go by the address the server sees. Behind a reverse
+proxy that is the proxy's own address unless `FORWARDED_ALLOW_IPS` names the
+proxy: leave it unset there and every visitor shares one allowance. Name
+only your proxy, never `*`, or anyone can claim to be any address.
+
+The limits are counted in the server's memory, by the one process Adjacent
+runs as. They start again when it restarts.
+
+## 5. Go-live checklist
 
 1. DNS `A`/`AAAA` record points at your host.
 2. Reverse proxy up, certificate issued, `https://music.example.com` loads.
 3. Backend env: `FRONTEND_ORIGIN`, `AUTH_COOKIE_SECURE=true`,
-   `FORWARDED_ALLOW_IPS` set to your proxy's address.
+   `FORWARDED_ALLOW_IPS` set to your proxy's address, and `SETUP_TOKEN` if
+   the install has no admin account yet.
 4. Frontend env: `API_BASE_URL=/`.
 5. Redeploy and confirm both containers are healthy.
 6. Router forwards only TCP 80 and 443 to the proxy host.

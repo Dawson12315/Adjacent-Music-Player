@@ -16,8 +16,8 @@ export function getCurrentUser() {
 }
 
 export async function setupAdmin(username, password, setupToken) {
-  // setup_token is only meaningful when the server was started with
-  // SETUP_TOKEN set; installs without it send null and behave as before.
+  // The server's SETUP_TOKEN, which proves whoever is making the first
+  // account is the one running the server. Required from API 23 on.
   const data = await apiClient.post("/api/auth/setup-admin", {
     username,
     password,

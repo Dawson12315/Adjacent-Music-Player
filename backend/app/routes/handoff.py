@@ -35,6 +35,7 @@ from app.services import handoff
 from app.services.auth import decode_access_token, get_user_by_id, password_fingerprint
 from app.services.handoff import HandoffError
 from app.services.handoff_hub import hub
+from app.services.sessions import live_session, on_sessions_ended
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,14 @@ HELLO_TIMEOUT_S = 5
 # and within about half a minute it is no longer a device the music can be
 # handed to — the socket itself may look open for far longer than that.
 PING_INTERVAL_S = 10
+# How long a socket's right to be open is taken on trust before it is looked
+# up again. A socket is let in on its session cookie once; after that the
+# session can be signed out, run out, or its account be switched off, and
+# the socket would carry on regardless. Ending a session closes its sockets
+# at once (see the hub); this is the look that catches what nobody
+# announces, a session reaching its date, and anything the announcement
+# missed. Shorter than a ping interval, so every ping looks.
+RECHECK_AFTER_S = 5
 SILENT_CLOSE_AFTER_S = 30
 
 DEVICE_HEADER = "X-Adjacent-Device"
@@ -55,12 +64,16 @@ DEVICE_HEADER = "X-Adjacent-Device"
 # --- authentication ---------------------------------------------------------
 
 
-def _user_from_token(db: Session, token: str | None) -> User | None:
+def _user_from_token(db: Session, token: str | None) -> tuple[User, str] | None:
     """The same checks as get_current_user, without the HTTP machinery.
 
     A websocket cannot raise an HTTPException to a browser usefully; the caller
     closes with a code instead. Stream tokens (which carry a purpose) are
     refused here too, so a leaked stream URL cannot open a control socket.
+
+    Answers the account and the id of the sign-in session the token names,
+    which the socket keeps: it is what is looked up again while the socket
+    stays open, and what closes it when the session ends.
     """
     if not token:
         return None
@@ -81,7 +94,46 @@ def _user_from_token(db: Session, token: str | None) -> User | None:
     # four routes that let it choose a password.
     if user.must_change_password:
         return None
-    return user
+    session = live_session(db, payload.get("sid"), user.id)
+    if session is None:
+        return None
+    return user, session.id
+
+
+def _still_allowed(user_id: int, session_id: str) -> bool:
+    """Whether a socket opened earlier may stay open: its session is still
+    live, and its account still there, active, and not held for a password."""
+    db = SessionLocal()
+    try:
+        user = get_user_by_id(db, user_id)
+        if not user or not user.is_active or user.must_change_password:
+            return False
+        return live_session(db, session_id, user_id) is not None
+    except Exception:  # noqa: BLE001 — a database that cannot answer is not a reason to cut the music off
+        logger.exception("Could not look a playback socket's session up again")
+        return True
+    finally:
+        db.close()
+
+
+class _Standing:
+    """A socket's right to be open, looked up again every few seconds."""
+
+    def __init__(self, user_id: int, session_id: str) -> None:
+        self.user_id = user_id
+        self.session_id = session_id
+        self._checked_at = time.monotonic()
+
+    async def still_good(self) -> bool:
+        if time.monotonic() - self._checked_at < RECHECK_AFTER_S:
+            return True
+        allowed = await run_in_threadpool(_still_allowed, self.user_id, self.session_id)
+        self._checked_at = time.monotonic()
+        return allowed
+
+
+# A session that ends takes its sockets with it, at once.
+on_sessions_ended(hub.end_sessions_from_any_thread)
 
 
 # --- fan-out helpers (shared by the socket and the twins) --------------------
@@ -208,16 +260,22 @@ async def playback_socket(websocket: WebSocket) -> None:
     token = websocket.cookies.get(settings.auth_cookie_name)
     auth_db = SessionLocal()
     try:
-        user = await run_in_threadpool(_user_from_token, auth_db, token)
+        admitted = await run_in_threadpool(_user_from_token, auth_db, token)
     finally:
         auth_db.close()
 
-    if user is None:
+    if admitted is None:
         await websocket.close(code=4401)
         return
 
+    user, session_id = admitted
     await websocket.accept()
     user_id = user.id
+    # From here the socket is open on its own: the cookie is not shown again.
+    # So the session it came in on is kept, watched (it closes this socket
+    # the moment it ends) and looked up again as frames and pings go by.
+    standing = _Standing(user_id, session_id)
+    hub.watch(session_id, websocket)
     device_id: str | None = None
     ping_task: asyncio.Task | None = None
     # Only an explicit bye gives the lease up. A dropped socket — a network
@@ -257,16 +315,22 @@ async def playback_socket(websocket: WebSocket) -> None:
         # be missing from that browser's picker for the life of its socket.
         _spawn(_broadcast_devices(user_id, exclude=device_id))
 
-        ping_task = asyncio.create_task(_ping_loop(websocket, user_id, device_id))
+        ping_task = asyncio.create_task(_ping_loop(websocket, user_id, device_id, standing))
 
         while True:
             frame = await websocket.receive_json()
+            # Nothing is acted on for a session that has ended or an account
+            # that has been switched off since the socket opened.
+            if not await standing.still_good():
+                await websocket.close(code=4401)
+                break
             if await _dispatch(websocket, user_id, device_id, frame) == "bye":
                 said_bye = True
                 break
     except Exception:  # noqa: BLE001 — a disconnect arrives as an exception
         pass
     finally:
+        hub.unwatch(session_id, websocket)
         if ping_task is not None:
             ping_task.cancel()
         if device_id is not None:
@@ -321,7 +385,7 @@ async def _on_socket_gone(user_id: int, device_id: str, websocket: WebSocket, sa
         logger.exception("handoff: socket departure failed")
 
 
-async def _ping_loop(websocket: WebSocket, user_id: int, device_id: str) -> None:
+async def _ping_loop(websocket: WebSocket, user_id: int, device_id: str, standing: "_Standing | None" = None) -> None:
     """Ping on a schedule; close the socket once the device stops answering.
 
     Closing it is what lets the handler's `finally` run and the hub forget
@@ -334,6 +398,12 @@ async def _ping_loop(websocket: WebSocket, user_id: int, device_id: str) -> None
         if hub.silent_for(user_id, device_id) > SILENT_CLOSE_AFTER_S:
             with contextlib.suppress(Exception):
                 await websocket.close(code=4002)
+            return
+        # A quiet socket is looked at here: one that sends nothing would
+        # otherwise never be asked whether its session is still good.
+        if standing is not None and not await standing.still_good():
+            with contextlib.suppress(Exception):
+                await websocket.close(code=4401)
             return
         await websocket.send_json({"type": "ping"})
 

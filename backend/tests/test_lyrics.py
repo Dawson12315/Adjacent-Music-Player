@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.conftest import SETUP_TOKEN
 
 FIXTURES = Path(__file__).parent / "fixtures" / "audio"
 LRC = "[ar:Fen]\n[offset:0]\n[00:01.20]Long way round\n[00:04.80][00:12.00]Down the low country road\n[00:08.50]Night ferry <00:08.90>leaving\n"
@@ -15,7 +16,7 @@ LRC = "[ar:Fen]\n[offset:0]\n[00:01.20]Long way round\n[00:04.80][00:12.00]Down 
 
 @pytest.fixture()
 def admin(client):
-    client.post("/api/auth/setup-admin", json={"username": "admin", "password": "test-password-1"})
+    client.post("/api/auth/setup-admin", json={"setup_token": SETUP_TOKEN, "username": "admin", "password": "test-password-1"})
     assert client.post("/api/auth/login", json={"username": "admin", "password": "test-password-1"}).status_code == 200
     return client
 
