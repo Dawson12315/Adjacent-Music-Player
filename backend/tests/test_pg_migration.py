@@ -217,6 +217,14 @@ def test_migration_copies_everything_and_writes_cutover(migration_env, client):
         for name, count in before.items():
             assert after[name] == count, f"{name}: {count} → {after[name]}"
 
+        # Sign-in sessions come across too (their id is a random string, not
+        # a number the database counts): whoever started the migration is
+        # still signed in on the other side of it.
+        assert before["auth_sessions"] > 0, "the admin who is signed in has a session"
+        with live_engine.connect() as source, target.connect() as moved:
+            ids = lambda connection: {row[0] for row in connection.execute(text("SELECT id FROM auth_sessions"))}  # noqa: E731
+            assert ids(moved) == ids(source)
+
         from app.db import Base
 
         tracks_table = Base.metadata.tables["tracks"]

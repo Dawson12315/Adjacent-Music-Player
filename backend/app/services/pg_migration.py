@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote_plus
 
-from sqlalchemy import create_engine, func, inspect, select, text
+from sqlalchemy import Integer, create_engine, func, inspect, select, text
 
 from app.config import RUNTIME_DATABASE_CONFIG_PATH, settings
 from app.db import Base, SessionLocal
@@ -520,26 +520,44 @@ def _verify(snap_engine, pg_engine):
                     f"on SQLite but {target_count} on Postgres."
                 )
 
-            if "id" in table.c:
+            if "id" not in table.c:
+                continue
+
+            if _numbered(table):
                 checksum = select(func.coalesce(func.sum(table.c.id), 0)).select_from(
                     table
                 )
-                source_sum = source.execute(checksum).scalar()
-                target_sum = target.execute(checksum).scalar()
+            else:
+                # An id that is not a number (a sign-in session's is a random
+                # string) cannot be summed. Its first and last, in order, are
+                # compared instead.
+                checksum = select(
+                    func.coalesce(func.min(table.c.id), "") + "|" + func.coalesce(func.max(table.c.id), "")
+                ).select_from(table)
 
-                if source_sum != target_sum:
-                    raise RuntimeError(
-                        f"Verification failed: {table.name} id checksum mismatch."
-                    )
+            source_sum = source.execute(checksum).scalar()
+            target_sum = target.execute(checksum).scalar()
+
+            if source_sum != target_sum:
+                raise RuntimeError(
+                    f"Verification failed: {table.name} id checksum mismatch."
+                )
 
     logger.info("Verification passed: all tables match")
+
+
+def _numbered(table) -> bool:
+    """Whether the table's `id` is a number the database counts up by itself."""
+    return "id" in table.c and isinstance(table.c.id.type, Integer)
 
 
 def _reset_sequences(pg_engine):
     """Without this, the first insert after migration collides with a copied id."""
     with pg_engine.begin() as connection:
         for table in Base.metadata.sorted_tables:
-            if "id" not in table.c or not table.c.id.primary_key:
+            # Only ids the database hands out have a sequence to move on. A
+            # sign-in session's id is a random string and has none.
+            if not _numbered(table) or not table.c.id.primary_key:
                 continue
 
             max_id = connection.execute(select(func.max(table.c.id))).scalar()
