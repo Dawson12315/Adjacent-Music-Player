@@ -111,7 +111,7 @@ Then, when you want them: **[put it on a domain](docs/internet/README.md)**,
 |---|---|---|
 | **Web** | ✅ Shipped | React app served by the `adjacent-frontend` container. |
 | **iOS** | ✅ Shipped | Native app on React Native. Background audio, offline downloads, lock-screen and headset transport. iPhone for 1.0 — it runs on an iPad, scaled, but the layout is not designed for one. |
-| **watchOS** | ✅ Shipped | The Apple Watch app. It is tied to the iOS app: it ships inside it and arrives with it, with no separate download or listing, and the iPhone app signs it in. On the wrist: a remote for whatever is playing on any device, the library and search, and likes. It also plays by itself through Bluetooth headphones with the phone left at home, and keeps playlists and albums on the watch for when there is no connection. Verified in the Apple Watch simulator; testing on a real watch is in progress. |
+| **watchOS** | ✅ Shipped | The Apple Watch app. It is tied to the iOS app: it ships inside it and arrives with it, with no separate download or listing, and the iPhone app signs it in. On the wrist: a remote for whatever is playing on any device, the library and search, and likes. It also plays by itself through Bluetooth headphones with the phone left at home, keeps playlists and albums on the watch for when there is no connection, and answers "play … on Adjacent" spoken to the watch. Verified in the Apple Watch simulator; testing on a real watch is in progress. |
 | **Android** | ✅ Shipped | Same codebase. Background audio, offline downloads, notification and lock-screen transport. |
 | **CarPlay** | ✅ Shipped | Playlists, albums, artists, recent and search on the car screen, plus Now Playing. Keeps working with the phone screen off. |
 | **Android Auto** | ✅ Shipped | The same tree, served to the car by a media browse service. Verified on the Android Automotive emulator; testing on real head units is in progress. |
@@ -385,9 +385,10 @@ controls on both; CarPlay on iOS and Android Auto on Android.
 **watchOS** — the Apple Watch app, tied to the iOS app: it ships inside it,
 and the iPhone app signs the watch in with a one-time code (server API 24),
 so nothing is typed on the wrist. It steers whatever is playing on any
-device, browses and searches the library, starts music on the phone or
-another device, plays by itself through Bluetooth headphones, keeps playlists
-and albums on the watch, and follows the account's theme.
+device, browses and searches the library, starts music and stations on the
+phone or another device, plays by itself through Bluetooth headphones, keeps
+playlists and albums on the watch, takes requests from Siri, and follows the
+account's theme.
 
 **Apple tvOS, Android TV and Fire TV** — one television app in three
 editions: Apple TV, Android TV and Google TV (from Google Play), and Fire OS
