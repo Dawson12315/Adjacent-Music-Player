@@ -10,8 +10,8 @@
 
 <p align="center">
   Point it at a folder of music and get a streaming service: web, iPhone,
-  Android, CarPlay and Fire TV — with your own files, on your own hardware,
-  with nobody else's recommendations.
+  Android, CarPlay, Apple TV, Android TV and Fire TV — with your own files,
+  on your own hardware, with nobody else's recommendations.
 </p>
 
 <p align="center">
@@ -114,10 +114,11 @@ Then, when you want them: **[put it on a domain](docs/internet/README.md)**,
 | **Android** | ✅ Shipped | Same codebase. Background audio, offline downloads, notification and lock-screen transport. |
 | **CarPlay** | ✅ Shipped | Playlists, albums, artists, recent and search on the car screen, plus Now Playing. Keeps working with the phone screen off. |
 | **Android Auto** | ✅ Shipped | The same tree, served to the car by a media browse service. Verified on the Android Automotive emulator; testing on real head units is in progress. |
+| **Apple tvOS** | ✅ Shipped | The television app on Apple TV. Home, playlists, albums, artists and search on the big screen with the Siri Remote, an alphabet down the side of long lists, and a profile for each person in the house. |
+| **Android TV (Google Play)** | ✅ Shipped | The same television app for Android TV and Google TV sets and boxes, from Google Play. It picks up where it left off after it is closed. |
 | **Fire TV** | ✅ Shipped | The television app, for Amazon's Fire TV sticks, Cubes and televisions that run Fire OS, from Amazon's Appstore. Browse, search and play from the couch with the remote; everyone in the house can stay signed in and pick their own profile. |
 | **Device handoff** | ✅ Shipped | Playback moves between the browser, the phone, the car and the television. One device plays at a time, and any of them can take over. |
 | **watchOS** | 🚧 Planned | Transport control and now-playing on the wrist. |
-| **tvOS** | 🚧 Planned | Living-room browse-and-play on the big screen. |
 
 ### Signing in on a phone
 
@@ -363,7 +364,7 @@ written to — everything Adjacent creates lives in its own data directory.
 
 ## Status
 
-The server and all three clients are in daily use. What follows is what is
+The server and its clients are in daily use. What follows is what is
 actually finished, not what is planned.
 
 ### Shipped
@@ -381,16 +382,17 @@ insights, admin.
 downloads, generated artwork, radio, themes, listening stats and lock-screen
 controls on both; CarPlay on iOS and Android Auto on Android.
 
-**Fire TV** — the television app on Fire OS, from Amazon's Appstore. Home,
-playlists, albums, artists and search on the big screen, driven by the remote
-(play, pause, and rewind and fast-forward for the previous and next song), a
-profile for each person in the house, the account's themes, and a place in
-device handoff like any other device.
+**Apple tvOS, Android TV and Fire TV** — one television app in three
+editions: Apple TV, Android TV and Google TV (from Google Play), and Fire OS
+(from Amazon's Appstore). Home, playlists, albums, artists and search on the
+big screen, driven by the remote, with an alphabet down the side of albums
+and artists, a profile for each person in the house, the account's themes,
+and a place in device handoff like any other device. On Fire TV, rewind and
+fast-forward are the previous and next song.
 
 ### Next
 
 - **watchOS** — transport control and now-playing on the wrist.
-- **tvOS** — living-room browse-and-play.
 - Lyrics.
 
 ---
