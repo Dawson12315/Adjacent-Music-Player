@@ -10,8 +10,8 @@
 
 <p align="center">
   Point it at a folder of music and get a streaming service: web, iPhone,
-  Android and CarPlay — with your own files, on your own hardware, with
-  nobody else's recommendations.
+  Android, CarPlay and Fire TV — with your own files, on your own hardware,
+  with nobody else's recommendations.
 </p>
 
 <p align="center">
@@ -114,7 +114,8 @@ Then, when you want them: **[put it on a domain](docs/internet/README.md)**,
 | **Android** | ✅ Shipped | Same codebase. Background audio, offline downloads, notification and lock-screen transport. |
 | **CarPlay** | ✅ Shipped | Playlists, albums, artists, recent and search on the car screen, plus Now Playing. Keeps working with the phone screen off. |
 | **Android Auto** | ✅ Shipped | The same tree, served to the car by a media browse service. Verified on the Android Automotive emulator; testing on real head units is in progress. |
-| **Device handoff** | ✅ Shipped | Playback moves between the browser, the phone and the car. One device plays at a time, and any of them can take over. |
+| **Fire TV** | ✅ Shipped | The television app, for Amazon's Fire TV sticks, Cubes and televisions that run Fire OS, from Amazon's Appstore. Browse, search and play from the couch with the remote; everyone in the house can stay signed in and pick their own profile. |
+| **Device handoff** | ✅ Shipped | Playback moves between the browser, the phone, the car and the television. One device plays at a time, and any of them can take over. |
 | **watchOS** | 🚧 Planned | Transport control and now-playing on the wrist. |
 | **tvOS** | 🚧 Planned | Living-room browse-and-play on the big screen. |
 
@@ -379,6 +380,12 @@ insights, admin.
 **iOS and Android** — native clients on React Native. Background audio, offline
 downloads, generated artwork, radio, themes, listening stats and lock-screen
 controls on both; CarPlay on iOS and Android Auto on Android.
+
+**Fire TV** — the television app on Fire OS, from Amazon's Appstore. Home,
+playlists, albums, artists and search on the big screen, driven by the remote
+(play, pause, and rewind and fast-forward for the previous and next song), a
+profile for each person in the house, the account's themes, and a place in
+device handoff like any other device.
 
 ### Next
 
