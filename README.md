@@ -10,8 +10,8 @@
 
 <p align="center">
   Point it at a folder of music and get a streaming service: web, iPhone,
-  Android, CarPlay, Apple TV, Android TV and Fire TV — with your own files,
-  on your own hardware, with nobody else's recommendations.
+  Apple Watch, Android, CarPlay, Apple TV, Android TV and Fire TV — with your
+  own files, on your own hardware, with nobody else's recommendations.
 </p>
 
 <p align="center">
@@ -111,14 +111,14 @@ Then, when you want them: **[put it on a domain](docs/internet/README.md)**,
 |---|---|---|
 | **Web** | ✅ Shipped | React app served by the `adjacent-frontend` container. |
 | **iOS** | ✅ Shipped | Native app on React Native. Background audio, offline downloads, lock-screen and headset transport. iPhone for 1.0 — it runs on an iPad, scaled, but the layout is not designed for one. |
+| **watchOS** | ✅ Shipped | The Apple Watch app. It is tied to the iOS app: it ships inside it and arrives with it, with no separate download or listing, and the iPhone app signs it in. On the wrist: a remote for whatever is playing on any device, the library and search, and likes. It also plays by itself through Bluetooth headphones with the phone left at home, and keeps playlists and albums on the watch for when there is no connection. Verified in the Apple Watch simulator; testing on a real watch is in progress. |
 | **Android** | ✅ Shipped | Same codebase. Background audio, offline downloads, notification and lock-screen transport. |
 | **CarPlay** | ✅ Shipped | Playlists, albums, artists, recent and search on the car screen, plus Now Playing. Keeps working with the phone screen off. |
 | **Android Auto** | ✅ Shipped | The same tree, served to the car by a media browse service. Verified on the Android Automotive emulator; testing on real head units is in progress. |
 | **Apple tvOS** | ✅ Shipped | The television app on Apple TV. Home, playlists, albums, artists and search on the big screen with the Siri Remote, an alphabet down the side of long lists, and a profile for each person in the house. |
 | **Android TV (Google Play)** | ✅ Shipped | The same television app for Android TV and Google TV sets and boxes, from Google Play. It picks up where it left off after it is closed. |
 | **Fire TV** | ✅ Shipped | The television app, for Amazon's Fire TV sticks, Cubes and televisions that run Fire OS, from Amazon's Appstore. Browse, search and play from the couch with the remote; everyone in the house can stay signed in and pick their own profile. |
-| **Device handoff** | ✅ Shipped | Playback moves between the browser, the phone, the car and the television. One device plays at a time, and any of them can take over. |
-| **watchOS** | 🚧 Planned | Transport control and now-playing on the wrist. |
+| **Device handoff** | ✅ Shipped | Playback moves between the browser, the phone, the watch, the car and the television. One device plays at a time, and any of them can take over. |
 
 ### Signing in on a phone
 
@@ -382,6 +382,13 @@ insights, admin.
 downloads, generated artwork, radio, themes, listening stats and lock-screen
 controls on both; CarPlay on iOS and Android Auto on Android.
 
+**watchOS** — the Apple Watch app, tied to the iOS app: it ships inside it,
+and the iPhone app signs the watch in with a one-time code (server API 24),
+so nothing is typed on the wrist. It steers whatever is playing on any
+device, browses and searches the library, starts music on the phone or
+another device, plays by itself through Bluetooth headphones, keeps playlists
+and albums on the watch, and follows the account's theme.
+
 **Apple tvOS, Android TV and Fire TV** — one television app in three
 editions: Apple TV, Android TV and Google TV (from Google Play), and Fire OS
 (from Amazon's Appstore). Home, playlists, albums, artists and search on the
@@ -392,7 +399,6 @@ fast-forward are the previous and next song.
 
 ### Next
 
-- **watchOS** — transport control and now-playing on the wrist.
 - Lyrics.
 
 ---
