@@ -85,6 +85,17 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class HandoverCodeResponse(BaseModel):
+    """A one-time sign-in code, for handing to another device."""
+
+    code: str
+    expires_in: int
+
+
+class HandoverRedeemRequest(BaseModel):
+    code: str = Field(min_length=16, max_length=128)
+
+
 class AuthResponse(BaseModel):
     user: UserResponse
 

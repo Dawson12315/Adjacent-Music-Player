@@ -6,7 +6,8 @@ from pydantic import BaseModel, Field
 
 from app.schemas.playback import PlaybackStateUpdate
 
-DeviceKind = Literal["phone", "tablet", "web", "other"]
+# "watch" since API 24. A client talking to an older server calls itself "other".
+DeviceKind = Literal["phone", "tablet", "web", "watch", "other"]
 
 COMMANDS = ("play", "pause", "next", "previous", "seek", "shuffle", "repeat", "volume")
 

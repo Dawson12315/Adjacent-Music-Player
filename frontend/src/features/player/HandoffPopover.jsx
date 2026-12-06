@@ -5,6 +5,7 @@ import { statusLine, unpickableReason } from "./handoffLabels";
 function kindIcon(kind) {
   if (kind === "web") return "albums";
   if (kind === "tablet") return "albums";
+  if (kind === "watch") return "watch";
   return "tracks";
 }
 

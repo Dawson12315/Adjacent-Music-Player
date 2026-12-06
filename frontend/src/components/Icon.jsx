@@ -249,6 +249,13 @@ const icons = {
   ),
   /* Device handoff: the record from the app mark with two arcs leaving it —
      "this music is going somewhere". The mobile set has the twin, path for path. */
+  /* A watch: the case and the two ends of its strap. The phone draws the twin. */
+  watch: (
+    <>
+      <rect {...STROKE} x="7" y="7" width="10" height="10" rx="2.75" />
+      <path {...STROKE} d="M9 7l.6-3.5h4.8L15 7M9 17l.6 3.5h4.8L15 17" />
+    </>
+  ),
   handoff: (
     <>
       <circle {...STROKE} cx="10" cy="14" r="6.5" />

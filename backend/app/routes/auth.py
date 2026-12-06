@@ -15,6 +15,7 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
 from app.services.themes import DEFAULT_THEME
+from app.services import handover
 from app.services.timezones import normalize_zone_name
 from app.config import settings
 from app.db import get_db
@@ -24,6 +25,8 @@ from app.schemas.auth import (
     AccountUpdateRequest,
     AdminSetupRequest,
     AuthResponse,
+    HandoverCodeResponse,
+    HandoverRedeemRequest,
     LoginRequest,
     SetupStatusResponse,
     UserResponse,
@@ -372,6 +375,51 @@ def login(
     # not buy an address more requests.)
     login_limiter.record_success(limiter_key)
     username_login_limiter.record_success(name_key)
+
+    token = create_access_token(user, start_session(db, user).id)
+    set_auth_cookie(response, token)
+
+    return {"user": user}
+
+
+@router.post("/auth/handover", response_model=HandoverCodeResponse)
+def create_handover_code(current_user: User = Depends(get_current_user)):
+    """A one-time code this signed-in device can hand to another one.
+
+    For a device that is awkward to type on: a phone asks, passes the code
+    to its own watch, and the watch redeems it below. Good for two minutes
+    and one use. Asking needs a live session, so the code is worth no more
+    than the session that asked for it, and it cannot be asked for by an
+    account that still has to choose a password.
+    """
+    return {
+        "code": handover.issue(current_user.id),
+        "expires_in": handover.CODE_LIFETIME_SECONDS,
+    }
+
+
+@router.post("/auth/handover/redeem", response_model=AuthResponse)
+def redeem_handover_code(
+    payload: HandoverRedeemRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Trade a one-time code for a session of this device's own.
+
+    Counted against the address like a sign-in, before the code is looked
+    at. A wrong, spent or expired code all get the same answer.
+    """
+    refuse_a_flood(login_request_limiter, request, "Sign-in code")
+
+    user_id = handover.redeem(payload.code)
+    user = db.get(User, user_id) if user_id is not None else None
+
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This sign-in code is not valid any more.",
+        )
 
     token = create_access_token(user, start_session(db, user).id)
     set_auth_cookie(response, token)

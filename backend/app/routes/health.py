@@ -29,7 +29,7 @@ def session_days() -> int:
 
 # Bumped whenever a client-facing route or field is added. Clients compare it
 # with the version they were built against.
-API_VERSION = 23
+API_VERSION = 24
 
 # The oldest mobile build this API still serves whole.
 MIN_CLIENT_VERSION = "1.0.31"
@@ -94,6 +94,11 @@ CAPABILITIES = [
     # MusicBrainz, no key needed; GET /music-data/status, POST /music-data/run
     # and /stop; music_data_enabled / music_data_time in settings.
     "music-data",
+    # API 24: a signed-in device can let another one in with a one-time
+    # code (POST /auth/handover, POST /auth/handover/redeem), and "watch"
+    # is a kind of playback device.
+    "sign-in-handover",
+    "watch-device",
 ]
 
 _FFMPEG_AVAILABLE = shutil.which("ffmpeg") is not None

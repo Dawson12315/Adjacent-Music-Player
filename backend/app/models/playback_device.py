@@ -30,7 +30,7 @@ class PlaybackDevice(Base):
     # The client-minted identifier; stable for the life of the install.
     device_id = Column(String(64), nullable=False)
     name = Column(String(80), nullable=False, default="")
-    # "phone", "tablet", "web".
+    # "phone", "tablet", "web", "watch".
     kind = Column(String(16), nullable=False, default="web")
     platform = Column(String(32), nullable=True)
     app_version = Column(String(24), nullable=True)

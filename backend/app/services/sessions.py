@@ -134,6 +134,11 @@ def end_user_sessions(db: Session, user_id: int, *, keep: str | None = None, now
         db.query(AuthSession).filter(AuthSession.id.in_(ended)).update({AuthSession.revoked_at: now}, synchronize_session=False)
     db.commit()
     announce_sessions_ended(ended)
+    # A one-time sign-in code asked for before the password changed must not
+    # outlive the sessions that could ask for it.
+    from app.services import handover
+
+    handover.forget_user(user_id)
     return len(ended)
 
 
