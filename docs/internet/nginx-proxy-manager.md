@@ -146,6 +146,10 @@ proxy_request_buffering off;
 
 proxy_read_timeout 300s;
 proxy_send_timeout 300s;
+
+# How long a phone may take nothing before its transfer is closed. nginx's
+# default is a minute, which is shorter than a dead stretch of road.
+send_timeout 300s;
 ```
 
 `client_max_body_size` is the one people hit: nginx defaults to 1 MB, and any

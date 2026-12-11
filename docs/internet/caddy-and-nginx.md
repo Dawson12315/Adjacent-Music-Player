@@ -79,6 +79,7 @@ server {
         proxy_http_version 1.1;
         proxy_buffering off;          # audio Range/HLS: stream, don't spool
         proxy_read_timeout 300s;
+        send_timeout 300s;            # a phone in a dead spot: default is 60s
     }
 
     location / {
