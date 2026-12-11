@@ -41,8 +41,12 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# How long the client has to say hello before the socket is closed.
-HELLO_TIMEOUT_S = 5
+# How long the client has to say hello before the socket is closed. One
+# small frame, sent as soon as the socket opens; five seconds was enough on
+# Wi-Fi and not on a thin mobile link, where the handshake and the frame
+# together can take that long. A phone that missed it was closed, opened
+# another, and missed it again.
+HELLO_TIMEOUT_S = 15
 # Server-side keepalive: a ping this often, and the socket closed once the
 # device has been silent for this long. A suspended phone stops answering,
 # and within about half a minute it is no longer a device the music can be

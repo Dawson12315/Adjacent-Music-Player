@@ -495,9 +495,14 @@ def transfer(
 
 
 # How long the device a transfer named has to take the music up before the
-# lease goes back where it came from. Long enough for a phone to load a queue
-# and start a stream, short enough that nobody stares at a dead player.
-HANDOVER_GRACE_S = 6
+# lease goes back where it came from. "Taking it up" is the device's first
+# report as the holder, which a current app sends the moment the transfer
+# arrives, before it has fetched a thing; so this covers one round trip on
+# a slow link, with room, and is still short enough that nobody stares at a
+# dead player. (It was six seconds, against an app that fetched the whole
+# queue before it reported: a phone on mobile data lost the music it had
+# just been handed.)
+HANDOVER_GRACE_S = 10
 
 
 def reclaim_unconfirmed_handover(
