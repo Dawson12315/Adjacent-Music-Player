@@ -66,7 +66,7 @@ def test_declared_bandwidth_exceeds_the_encoded_bitrate(variant):
     """BANDWIDTH is a budget, and MPEG-TS packetisation adds ~10% on top of the
     audio bitrate. Declaring the raw encoder setting made players downshift on
     links that could in fact carry the top rung."""
-    encoder_bitrate = {"aac_320": 224_000, "aac_128": 130_000}[variant["quality"]]
+    encoder_bitrate = {"aac_320": 224_000, "aac_128": 130_000, "aac_64": 65_000}[variant["quality"]]
     assert variant["bandwidth"] > encoder_bitrate
 
 

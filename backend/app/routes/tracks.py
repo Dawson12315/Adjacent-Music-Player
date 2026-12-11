@@ -114,6 +114,29 @@ MOBILE_STREAM_PROFILES = {
             "-f", "mp4",
         ],
     },
+    # The smallest rung of the HLS ladder, for a link that cannot carry the
+    # others. Not a listening preference anybody is offered: it exists so a
+    # song still plays on one bar of signal, where the alternative is silence.
+    "aac_64": {
+        "label": "AAC 64",
+        "extension": ".m4a",
+        "media_type": "audio/mp4",
+        "cache_version": "v1",
+        "ffmpeg_args": [
+            "-map", "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-map_metadata", "-1",
+            "-af", "aresample=async=1000:min_hard_comp=0.100:first_pts=0",
+            "-ar", "44100",
+            "-ac", "2",
+            "-codec:a", "aac",
+            "-b:a", "64k",
+            "-movflags", "+faststart",
+            "-f", "mp4",
+        ],
+    },
     "mp3_320": {
         "label": "MP3 320",
         "extension": ".mp3",
@@ -426,12 +449,43 @@ HLS_DEFAULT_QUALITY = "aac_320"
 # segments rather than copied from the bitrate we ask ffmpeg for. Both numbers
 # sit above the audio bitrate because MPEG-TS packetisation adds roughly 10%:
 # aac_320 audio lands at ~223 kbps and its segments at ~244, aac_128 at ~130
-# and ~142. The old list declared 320000 for the top rung, which made players
-# on a ~250 kbps link step down to a variant that was not actually smaller.
+# and ~142, aac_64 at ~65 and ~71. The old list declared 320000 for the top
+# rung, which made players on a ~250 kbps link step down to a variant that
+# was not actually smaller.
+#
+# The two upper rungs then carry about a third of headroom on top of what
+# they measure (244 and 142). A player climbs to a rung when it sees the
+# link carry what the rung declares, and declared at the bare measurement it
+# climbed on links only just fast enough: at 400 kbit/s it started on the
+# middle rung, went straight to the top, fetched the seconds it already had
+# again at the higher quality, and ran dry eight seconds into the song. With
+# the headroom it climbs when there is room to, and every song change and
+# every song at 400 and at 250 kbit/s played through in the same test. The
+# bottom rung has nothing below it to protect and is declared as measured.
+#
+# Best first. The order is the ladder: a request for a quality is offered
+# that rung and the ones below it, never one above (see hls_ladder_for).
+#
+# The bottom rung is there for one reason. AVPlayer gives a four-second
+# segment about four seconds to arrive, and one that takes longer is thrown
+# away and asked for again from its first byte, for ever: measured through a
+# throttled link, a song with only the top rung never started at 250 kbit/s,
+# and one with the top two never started at 150. A link has to carry some
+# rung faster than it plays or nothing plays at all, so the ladder has to
+# reach down to where thin links are.
 HLS_QUALITY_VARIANTS = [
-    {"quality": "aac_320", "bandwidth": 256000, "name": "AAC High", "codecs": "mp4a.40.2"},
-    {"quality": "aac_128", "bandwidth": 152000, "name": "AAC 128", "codecs": "mp4a.40.2"},
+    {"quality": "aac_320", "bandwidth": 320000, "name": "AAC High", "codecs": "mp4a.40.2"},
+    {"quality": "aac_128", "bandwidth": 190000, "name": "AAC 128", "codecs": "mp4a.40.2"},
+    {"quality": "aac_64", "bandwidth": 76000, "name": "AAC Low", "codecs": "mp4a.40.2"},
 ]
+HLS_LADDER = [variant["quality"] for variant in HLS_QUALITY_VARIANTS]
+# How long a master playlist may wait, past the moment its own rung is
+# ready, for the rest of the ladder to finish building. Only spent when the
+# host is quick enough to have finished the first rung already: a host that
+# converts a whole song in a second does the other two in the next, and a
+# player handed all three from the first play can step down by itself. A
+# slow host is not made to wait; it lists the rest from the second play on.
+HLS_LADDER_HOLD_SECONDS = 1.0
 
 # What an HLS request is allowed to *name*, which is broader than what we
 # advertise: app builds already in the field ask for `aac_256` by name, and
@@ -1040,11 +1094,60 @@ def pace_hls_playlist(cache_key: str, playlist_text: str, now: float | None = No
 
 
 def hls_variant_listable(track_id: int, quality: str, fingerprint: str, requested_quality: str) -> bool:
-    """The requested rung always; any other only once its playlist is complete."""
+    """The rung being started on always; any other only once its playlist is complete."""
     if quality == requested_quality:
         return True
     paths = get_hls_cache_paths(track_id, quality, fingerprint)
     return _hls_playlist_complete(paths["playlist_path"])
+
+
+def hls_ladder_for(requested_quality: str) -> list[str]:
+    """The rungs a request for `requested_quality` may be offered, best first.
+
+    The requested rung and everything below it. Never one above: the
+    requested quality is the listener's ceiling (Data Saver must not climb
+    to the top rung because the server happened to have it built), and a
+    client that has seen a song stall asks for a lower ceiling to keep the
+    player off a rung the link cannot carry.
+    """
+    # Builds in the field ask for the retired aac_256 by name; it is the top
+    # rung in all but name.
+    quality = "aac_320" if requested_quality == "aac_256" else requested_quality
+    if quality not in HLS_LADDER:
+        return [requested_quality]
+    ladder = HLS_LADDER[HLS_LADDER.index(quality):]
+    if requested_quality == "aac_256":
+        ladder = ["aac_256", *ladder[1:]]
+    return ladder
+
+
+def get_requested_hls_start(request: Request, ladder: list[str]) -> str:
+    """The rung a client wants listed first, which is the one a player starts on.
+
+    `start=` names it; it must be on the ladder the request is offered, and
+    anything else (absent, unknown, above the ceiling) is the top of that
+    ladder, which is what every client before this parameter got.
+    """
+    start = request.query_params.get("start") or ""
+    start = HLS_QUALITY_SUBSTITUTIONS.get(start, start)
+    return start if start in ladder else ladder[0]
+
+
+def hls_build_states(track_id: int, fingerprint: str) -> dict[str, str]:
+    """Each rung's state for one track: "complete", "building" or "absent"."""
+    states: dict[str, str] = {}
+    with _HLS_BUILDS_GUARD:
+        building = set(_HLS_BUILDS)
+    for quality in HLS_LADDER:
+        profile = MOBILE_STREAM_PROFILES.get(quality) or {}
+        paths = get_hls_cache_paths(track_id, quality, fingerprint)
+        if _hls_playlist_complete(paths["playlist_path"]):
+            states[quality] = "complete"
+        elif hls_cache_key(track_id, fingerprint, quality, profile) in building:
+            states[quality] = "building"
+        else:
+            states[quality] = "absent"
+    return states
 
 
 def build_hls_variant_playlist_url(
@@ -1082,8 +1185,22 @@ def get_requested_hls_quality(request: Request) -> str:
     return requested_quality
 
 
-def prepare_hls_variants_in_background(track_id: int, file_path_text: str):
+def prepare_hls_variants_in_background(
+    track_id: int,
+    file_path_text: str,
+    ladder: list[str] | None = None,
+    skip: str | None = None,
+):
+    """Build the rungs a player may step to, behind the one it started on.
+
+    `ladder` is what the request is offered (all of it by default) and
+    `skip` the rung already being built for the player. Smallest first: the
+    rung a starving player needs soonest is the one below it, and the small
+    ones are also the quickest to make.
+    """
     file_path = Path(file_path_text)
+    wanted = set(ladder or HLS_LADDER)
+    skip = skip or HLS_STARTUP_QUALITY
 
     if not file_path.exists():
         return
@@ -1098,10 +1215,10 @@ def prepare_hls_variants_in_background(track_id: int, file_path_text: str):
 
         track_stub = Track(id=track_id, file_path=file_path_text)
 
-        for variant in HLS_QUALITY_VARIANTS:
+        for variant in reversed(HLS_QUALITY_VARIANTS):
             quality = variant["quality"]
 
-            if quality == HLS_STARTUP_QUALITY:
+            if quality == skip or quality not in wanted:
                 continue
 
             profile = MOBILE_STREAM_PROFILES.get(quality)
@@ -1638,7 +1755,12 @@ def get_hls_master_playlist(
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
 
-    startup_profile = MOBILE_STREAM_PROFILES.get(requested_hls_quality)
+    # What this request may be offered (its quality and the rungs below),
+    # and the rung the player starts on: the client's choice for the link it
+    # is on, the top of its ladder when it names none.
+    ladder = hls_ladder_for(requested_hls_quality)
+    start_quality = get_requested_hls_start(request, ladder)
+    startup_profile = MOBILE_STREAM_PROFILES.get(start_quality)
 
     if not startup_profile or startup_profile.get("passthrough"):
         raise HTTPException(status_code=500, detail="Invalid HLS startup quality")
@@ -1646,34 +1768,56 @@ def get_hls_master_playlist(
     db.close()
 
     prefetch = request.query_params.get("prefetch") == "1"
-    ensure_hls_stream_cache(
-        track=track,
-        file_path=file_path,
-        profile=startup_profile,
-        quality=requested_hls_quality,
-        foreground=not prefetch,
-    )
+    fingerprint = source_fingerprint(file_path)
+    build_other_rungs = not fast_start_only and not prefetch
 
-    if not fast_start_only and not prefetch:
+    # The rest of the ladder is started before the wait for the first rung,
+    # not after it: on a quick host all of them are done by the time this
+    # answers, and the player has somewhere to step down to from its first
+    # play. They queue behind the playing rung for a slot, as before.
+    if build_other_rungs:
         threading.Thread(
             target=prepare_hls_variants_in_background,
-            args=(track.id, str(file_path)),
+            args=(track.id, str(file_path), ladder, start_quality),
             daemon=True,
         ).start()
 
-    lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
-
-    # A real master playlist: every variant is listed so ABR-capable players
-    # can actually adapt (the old master carried only the requested quality,
-    # which made the master/variant indirection decorative). The requested
-    # quality goes first — players start with the first variant, so an
-    # explicit quality choice still lands before adaptation kicks in.
-    ordered_variants = sorted(
-        HLS_QUALITY_VARIANTS,
-        key=lambda variant: variant["quality"] != requested_hls_quality,
+    start_playlist = ensure_hls_stream_cache(
+        track=track,
+        file_path=file_path,
+        profile=startup_profile,
+        quality=start_quality,
+        foreground=not prefetch,
     )
 
-    fingerprint = source_fingerprint(file_path)
+    # A host quick enough to have finished the first rung already gets a
+    # moment to finish the others (see HLS_LADDER_HOLD_SECONDS).
+    if build_other_rungs and len(ladder) > 1 and _hls_playlist_complete(start_playlist):
+        hold_until = time.monotonic() + HLS_LADDER_HOLD_SECONDS
+        while time.monotonic() < hold_until:
+            states = hls_build_states(track.id, fingerprint)
+            if all(states.get(quality) == "complete" for quality in ladder if quality in states):
+                break
+            time.sleep(0.05)
+
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
+
+    # A real master playlist: the ladder's rungs are listed so ABR-capable
+    # players can actually adapt (the old master carried only the requested
+    # quality, which made the master/variant indirection decorative). The
+    # starting rung goes first — players start with the first variant, so
+    # the client's choice lands before adaptation kicks in.
+    ordered_variants = sorted(
+        (variant for variant in HLS_QUALITY_VARIANTS if variant["quality"] in ladder or variant["quality"] == start_quality),
+        key=lambda variant: variant["quality"] != start_quality,
+    )
+    # aac_256, asked for by name by old builds, is not on the advertised
+    # list; it is served under its own name as the top of its ladder.
+    if start_quality not in {variant["quality"] for variant in ordered_variants}:
+        ordered_variants.insert(
+            0, {"quality": start_quality, "bandwidth": 256000, "name": "AAC High", "codecs": "mp4a.40.2"}
+        )
+
     for variant in ordered_variants:
         quality = variant["quality"]
         profile = MOBILE_STREAM_PROFILES.get(quality)
@@ -1684,7 +1828,7 @@ def get_hls_master_playlist(
         # Only rungs that exist. Listing a variant that had not been built yet
         # invited the starving player to switch to it, and that build then
         # queued behind the one it was abandoning — or was refused outright.
-        if not hls_variant_listable(track.id, quality, fingerprint, requested_hls_quality):
+        if not hls_variant_listable(track.id, quality, fingerprint, start_quality):
             continue
 
         lines.append(
@@ -1772,7 +1916,7 @@ def get_hls_quality_playlist(
     if quality == HLS_DEFAULT_QUALITY and not fast_start_only and not prefetch:
         threading.Thread(
             target=prepare_hls_variants_in_background,
-            args=(track_id_value, str(file_path)),
+            args=(track_id_value, str(file_path), None, quality),
             daemon=True,
         ).start()
 
@@ -1853,6 +1997,39 @@ def get_hls_segment(
             "Vary": "X-Stream-Token",
         },
     )
+
+
+@router.get("/tracks/{track_id}/hls/status", tags=["tracks"])
+def get_hls_status(
+    track_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Whether this track's stream is still being built, rung by rung.
+
+    For a player that has stopped moving. A stream the server is still
+    building and a link too thin to carry it look the same from the phone,
+    a frozen position with no error, and they want opposite answers:
+    wait for the server, or ask for less. This is how the phone tells.
+    Reads the cache directory and the list of running builds; starts
+    nothing.
+    """
+    track = db.query(Track).filter(Track.id == track_id).first()
+
+    if not track:
+        raise HTTPException(status_code=404, detail="Track not found")
+
+    file_path = Path(track.file_path)
+    db.close()
+
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    states = hls_build_states(track_id, source_fingerprint(file_path))
+    return {
+        "building": any(state == "building" for state in states.values()),
+        "qualities": states,
+    }
 
 
 @router.post("/tracks/{track_id}/hls/prepare", tags=["tracks"])

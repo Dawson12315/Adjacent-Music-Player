@@ -35,8 +35,8 @@ enriches from MusicBrainz and ListenBrainz where the tags are thin. Artists, alb
 and genres are derived rather than demanded, so a messy library still browses
 cleanly.
 
-**Playback that behaves.** Adaptive HLS with a two-rung ladder, or passthrough
-for originals. Gapless queueing, shuffle that keeps your current track, repeat,
+**Playback that behaves.** Adaptive HLS with a three-rung ladder that reaches
+down to what a weak mobile signal can carry, or passthrough for originals. Gapless queueing, shuffle that keeps your current track, repeat,
 and a queue you can reorder. Seeking works over a reverse proxy, which is less
 common than it should be.
 

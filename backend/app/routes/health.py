@@ -29,7 +29,7 @@ def session_days() -> int:
 
 # Bumped whenever a client-facing route or field is added. Clients compare it
 # with the version they were built against.
-API_VERSION = 24
+API_VERSION = 25
 
 # The oldest mobile build this API still serves whole.
 MIN_CLIENT_VERSION = "1.0.31"
@@ -99,6 +99,14 @@ CAPABILITIES = [
     # is a kind of playback device.
     "sign-in-handover",
     "watch-device",
+    # API 25, for thin links: a third, small HLS rung (aac_64); a master
+    # playlist offers the requested quality and the rungs below it, never
+    # one above, and `start=` names the rung listed first; the rest of the
+    # ladder is built at once, so a quick host lists it from a song's first
+    # play. GET /tracks/{id}/hls/status says whether a stream is still
+    # being built.
+    "hls-ladder-start",
+    "hls-status",
 ]
 
 _FFMPEG_AVAILABLE = shutil.which("ffmpeg") is not None
