@@ -100,6 +100,25 @@ def record_listening_event(
             occurred_at = None
     happened_at = (occurred_at or now).replace(tzinfo=None)
 
+    # The same report, arriving again. A phone on a slow link gives a report
+    # fifteen seconds and then keeps it to send later; when the first try
+    # had in fact arrived, the later one counted the play a second time.
+    # A report carries the moment it happened, to the millisecond, so the
+    # same listener, track, kind and moment is the same report.
+    if occurred_at is not None and payload.event_type in ("play_started", "play_completed", "skipped"):
+        already = (
+            db.query(ListeningEvent)
+            .filter(
+                ListeningEvent.user_id == user_id,
+                ListeningEvent.track_id == payload.track_id,
+                ListeningEvent.event_type == payload.event_type,
+                ListeningEvent.created_at == happened_at,
+            )
+            .first()
+        )
+        if already is not None:
+            return already
+
     event = ListeningEvent(
         user_id=user_id,
         track_id=payload.track_id,
