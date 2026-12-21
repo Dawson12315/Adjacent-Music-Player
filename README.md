@@ -36,7 +36,10 @@ and genres are derived rather than demanded, so a messy library still browses
 cleanly.
 
 **Playback that behaves.** Adaptive HLS with a three-rung ladder that reaches
-down to what a weak mobile signal can carry, or passthrough for originals. Gapless queueing, shuffle that keeps your current track, repeat,
+down to what a weak mobile signal can carry, or passthrough for originals. A
+FLAC can also go out as lossless HLS, its own frames in segments and nothing
+re-encoded, so it starts at once on a player that cannot play a FLAC as it
+arrives. Gapless queueing, shuffle that keeps your current track, repeat,
 and a queue you can reorder. Seeking works over a reverse proxy, which is less
 common than it should be.
 

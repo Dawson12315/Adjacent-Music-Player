@@ -35,11 +35,12 @@ _sweep_thread: threading.Thread | None = None
 
 # Identity-based sweeping only removes entries nothing could read. It does not
 # bound *valid* growth: any authenticated user can ask for every quality of
-# every track (8 renditions each), so the caches can reach several times the
-# library size and fill the data volume — which is also where the database
-# lives. Past this budget the least-recently-used entries are evicted;
-# eviction is safe by construction because a missing cache entry is simply
-# rebuilt on the next request.
+# every track (over a dozen renditions each, one of them, for a FLAC, a
+# lossless stream the size of the file itself), so the caches can reach
+# several times the library size and fill the data volume — which is also
+# where the database lives. Past this budget the least-recently-used entries
+# are evicted; eviction is safe by construction because a missing cache entry
+# is simply rebuilt on the next request.
 CACHE_BUDGET_BYTES = int(settings.stream_cache_budget_gb * 1024 * 1024 * 1024)
 
 # Below this much free space on the data volume, refuse new transcodes rather

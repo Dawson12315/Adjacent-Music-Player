@@ -432,6 +432,10 @@ _HLS_BUILD_STARTED: dict[str, float] = {}
 HLS_CACHE_ROOT = Path("data/hls_cache")
 # Matches ffmpeg's -hls_segment_filename output plus the playlist itself.
 HLS_SEGMENT_NAME_PATTERN = re.compile(r"segment_\d{5}\.ts|index\.m3u8")
+# The same for a fragmented-MP4 rung (see the lossless ladder below): its
+# segments, and the one init file that describes them all.
+HLS_FMP4_INIT_NAME = "init.mp4"
+HLS_FMP4_SEGMENT_NAME_PATTERN = re.compile(r"segment_\d{5}\.m4s|" + re.escape(HLS_FMP4_INIT_NAME))
 HLS_STARTUP_QUALITY = "aac_320"
 HLS_DEFAULT_QUALITY = "aac_320"
 
@@ -505,6 +509,107 @@ HLS_QUALITY_SUBSTITUTIONS = {
     "mp3_320": "aac_320",
 }
 
+# The lossless ladder.
+#
+# An iPhone cannot play a FLAC as it arrives: asked for the original, it
+# fetched the whole file (thirty megabytes, more for a high-resolution one)
+# before the first note. The same FLAC cut into HLS segments starts at once,
+# and nothing is re-encoded: the frames are copied into fragmented MP4, the
+# one container Apple's players take FLAC in, and what comes out the far end
+# decodes to the samples that went in.
+#
+# It is a ladder of its own, asked for by name (`quality=lossless`) and only
+# for a track whose file is FLAC. The rungs under the lossless one are the
+# AAC rungs again, in fragmented MP4 this time. A player moves between rungs
+# of one container cleanly; from fragmented MP4 to the MPEG-TS rungs above
+# it does not, because the two start their clocks in different places (a TS
+# rung's first sample sits at 1.4 s) and a song began a second and a half
+# in. So the existing rungs are left exactly as they are, for the clients
+# that have them, and this ladder brings its own.
+#
+# The lossless rung is built before a master playlist is written and is
+# listed in it, with one exception: a master whose starting rung is an AAC
+# one that is still being built lists nothing above that rung, the lossless
+# one included (see hls_rung_served_whole). The next request lists it.
+HLS_LOSSLESS_QUALITY = "lossless"
+# The fragmented-MP4 twin of each MPEG-TS rung: the same encoder settings,
+# under a name of its own because it is a different set of files in the
+# cache.
+HLS_FMP4_TWINS = {
+    "aac_320": "aac_320_mp4",
+    "aac_128": "aac_128_mp4",
+    "aac_64": "aac_64_mp4",
+    # The retired name, where a client uses it for a start: the top AAC rung.
+    "aac_256": "aac_320_mp4",
+}
+# Renditions that exist only as HLS, in fragmented MP4. Kept apart from
+# MOBILE_STREAM_PROFILES on purpose: nothing here is a file a client can ask
+# /mobile-stream for.
+HLS_FMP4_PROFILES = {
+    HLS_LOSSLESS_QUALITY: {
+        "label": "Lossless",
+        "cache_version": "v1",
+        "ffmpeg_args": [
+            "-map", "0:a:0",
+            # A FLAC's cover art is a video stream to ffmpeg.
+            "-vn",
+            "-sn",
+            "-dn",
+            "-map_metadata", "-1",
+            "-codec:a", "copy",
+            # ffmpeg before 6.0 called FLAC in MP4 experimental and refused
+            # it without this. The image's ffmpeg (Debian trixie, 7.1) does
+            # not need it and is not changed by it; a server run from source
+            # on an older system does.
+            "-strict", "experimental",
+        ],
+    },
+    **{
+        twin: {
+            "label": f'{MOBILE_STREAM_PROFILES[quality]["label"]} (fMP4)',
+            "cache_version": "v1",
+            "ffmpeg_args": MOBILE_STREAM_PROFILES[quality]["ffmpeg_args"],
+        }
+        for quality, twin in HLS_FMP4_TWINS.items()
+        if quality != "aac_256"
+    },
+}
+# What a fragmented-MP4 rung declares, where that is not what its MPEG-TS
+# twin does.
+#
+# The top AAC rung needs more headroom here than the third it has above. A
+# player starts a fragmented-MP4 stream about two seconds in, where it waits
+# about four for MPEG-TS, so it has half as much in hand when it first
+# climbs, and a climb fetches the opening seconds again at the higher rung.
+# Declared at 320000, a song started on the middle rung stopped once, about
+# four seconds in, on every play at 350, 400 and 450 kbit/s; the MPEG-TS
+# ladder played through at the same rates. Declared at 450000 (twice what
+# the rung measures, 223 kbit/s) it played through at every rate tried from
+# 350 to 1000, as it did at 420000. The middle and bottom rungs needed
+# nothing: a start on the bottom rung played through at 200 and at 250.
+HLS_FMP4_BANDWIDTHS = {
+    "aac_320_mp4": 450000,
+}
+# Best first, like the ladder above. The lossless rung declares no bandwidth
+# here: a FLAC's bit rate is the music's own (a quiet piano at 400 kbit/s, a
+# dense 24-bit master at 4,000), so it is measured off each track's segments
+# when its master playlist is written.
+HLS_LOSSLESS_VARIANTS = [
+    {"quality": HLS_LOSSLESS_QUALITY, "name": "Lossless", "codecs": "fLaC"},
+    *(
+        {
+            **variant,
+            "quality": HLS_FMP4_TWINS[variant["quality"]],
+            "bandwidth": HLS_FMP4_BANDWIDTHS.get(HLS_FMP4_TWINS[variant["quality"]], variant["bandwidth"]),
+        }
+        for variant in HLS_QUALITY_VARIANTS
+    ),
+]
+HLS_LOSSLESS_LADDER = [variant["quality"] for variant in HLS_LOSSLESS_VARIANTS]
+# What the lossless rung declares over its measured peak. A copy has no
+# encoder to overshoot; this covers the response headers and little else.
+HLS_LOSSLESS_BANDWIDTH_HEADROOM = 1.1
+
 
 def get_mobile_cache_lock(cache_key: str) -> threading.Lock:
     with MOBILE_CACHE_LOCKS_GUARD:
@@ -538,11 +643,61 @@ def source_fingerprint(file_path: Path) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
+def hls_profile_for(quality: str) -> dict | None:
+    """The profile behind an HLS quality: one that exists only as HLS, or a
+    mobile one."""
+    return HLS_FMP4_PROFILES.get(quality) or MOBILE_STREAM_PROFILES.get(quality)
+
+
+def hls_is_fmp4(quality: str) -> bool:
+    """Whether this quality's segments are fragmented MP4 (the lossless
+    ladder) and not MPEG-TS (everything else)."""
+    return quality in HLS_FMP4_PROFILES
+
+
+def source_is_flac(file_path: Path) -> bool:
+    """Whether the file is FLAC: by its name, and by how it begins.
+
+    The name alone is not enough. A file called .flac that holds something
+    else would be copied into the stream as whatever it is and announced as
+    FLAC, and the player would fail on it. A FLAC stream opens with `fLaC`;
+    some taggers put an ID3 tag in front of that, which is stepped over.
+    """
+    if file_path.suffix.lower() != ".flac":
+        return False
+
+    try:
+        with file_path.open("rb") as source:
+            head = source.read(10)
+            if len(head) == 10 and head[:3] == b"ID3":
+                # The tag's length, four bytes of seven bits each, plus its
+                # ten-byte header and a ten-byte footer when it has one.
+                size = (
+                    (head[6] & 0x7F) << 21
+                    | (head[7] & 0x7F) << 14
+                    | (head[8] & 0x7F) << 7
+                    | (head[9] & 0x7F)
+                )
+                source.seek(10 + size + (10 if head[5] & 0x10 else 0))
+                head = source.read(4)
+            return head[:4] == b"fLaC"
+    except OSError:
+        return False
+
+
+def require_flac_source(file_path: Path) -> None:
+    if not source_is_flac(file_path):
+        raise HTTPException(
+            status_code=400,
+            detail="Lossless streaming is only available for FLAC files",
+        )
+
+
 # HLS cache path helper
 def get_hls_cache_paths(track_id: int, quality: str, fingerprint: str):
     track_dir = HLS_CACHE_ROOT / f"track_{track_id}_{fingerprint}" / quality
     playlist_path = track_dir / "index.m3u8"
-    segment_pattern = track_dir / "segment_%05d.ts"
+    segment_pattern = track_dir / ("segment_%05d.m4s" if hls_is_fmp4(quality) else "segment_%05d.ts")
 
     return {
         "track_dir": track_dir,
@@ -820,7 +975,7 @@ def ensure_mobile_stream_cache(
 # HLS streaming cache helper
 def _hls_segment_count(track_dir: Path) -> int:
     try:
-        return sum(1 for entry in track_dir.iterdir() if entry.suffix == ".ts")
+        return sum(1 for entry in track_dir.iterdir() if entry.suffix in {".ts", ".m4s"})
     except OSError:
         return 0
 
@@ -939,6 +1094,15 @@ def ensure_hls_stream_cache(
         with _HLS_BUILDS_GUARD:
             done = _HLS_BUILDS.get(cache_key)
 
+        # No build is running, so what is on disk is final. A build that
+        # finished between the look above and this one left a whole stream
+        # behind, and deleting it as a partial pulled the segments out from
+        # under whoever had just been handed the playlist. A lossless build
+        # is over in a few hundredths of a second, which is what made that
+        # gap wide enough to fall into.
+        if done is None and _hls_playlist_complete(playlist_path):
+            return playlist_path
+
         if done is None:
             # Whatever is there is a partial from an interrupted run.
             if track_dir.exists():
@@ -964,6 +1128,13 @@ def ensure_hls_stream_cache(
                 # and only gains its end tag when ffmpeg finishes.
                 "-hls_playlist_type",
                 "event",
+                # Fragmented MP4 for the lossless ladder: segments, and one
+                # init file beside the playlist that describes them.
+                *(
+                    ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", HLS_FMP4_INIT_NAME]
+                    if hls_is_fmp4(quality)
+                    else []
+                ),
                 "-hls_segment_filename",
                 str(segment_pattern),
                 str(playlist_path),
@@ -1101,6 +1272,106 @@ def hls_variant_listable(track_id: int, quality: str, fingerprint: str, requeste
     return _hls_playlist_complete(paths["playlist_path"])
 
 
+def hls_rung_served_whole(track_id: int, quality: str, fingerprint: str) -> bool:
+    """Whether a client asking for this rung's playlist now would be handed
+    all of it: the build is finished, and no client is still being shown it
+    a few segments at a time (see pace_hls_playlist)."""
+    paths = get_hls_cache_paths(track_id, quality, fingerprint)
+    try:
+        playlist_text = paths["playlist_path"].read_text()
+    except OSError:
+        return False
+
+    if HLS_END_TAG not in playlist_text:
+        return False
+
+    cache_key = hls_cache_key(track_id, fingerprint, quality, hls_profile_for(quality) or {})
+    with _HLS_FIRST_PARTIAL_GUARD:
+        first = _HLS_FIRST_PARTIAL_SERVE.get(cache_key)
+
+    if first is None:
+        return True
+
+    allowed = HLS_MIN_SEGMENTS_TO_START + int((time.monotonic() - first) * HLS_REVEAL_SEGMENTS_PER_SECOND)
+    return trim_hls_playlist(playlist_text, allowed)[1]
+
+
+def measure_hls_playlist(playlist_path: Path) -> tuple[int, int] | None:
+    """The peak and the average bit rate of a finished playlist, in bits a
+    second, off the segments on disk. None when there is nothing to measure.
+
+    The peak is the HLS one: the busiest stretch of segments about as long
+    as a segment is meant to be. A last segment a fraction of a second long
+    is counted with the one before it, or the bytes of its header over
+    almost no time would read as a rate no part of the song has.
+    """
+    try:
+        lines = playlist_path.read_text().splitlines()
+    except OSError:
+        return None
+
+    segments: list[tuple[float, int]] = []
+    duration: float | None = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("#EXTINF:"):
+            try:
+                duration = float(stripped[len("#EXTINF:"):].split(",")[0])
+            except ValueError:
+                duration = None
+            continue
+        if not stripped or stripped.startswith("#") or duration is None:
+            continue
+        try:
+            size = (playlist_path.parent / Path(stripped).name).stat().st_size
+        except OSError:
+            return None
+        segments.append((duration, size))
+        duration = None
+
+    total_seconds = sum(seconds for seconds, _ in segments)
+    total_bytes = sum(size for _, size in segments)
+    if total_seconds <= 0 or total_bytes <= 0:
+        return None
+
+    # Stretches at least half a segment long, each a run of whole segments.
+    shortest = HLS_SEGMENT_DURATION_SECONDS / 2
+    stretches: list[list[float]] = []
+    for seconds, size in segments:
+        if stretches and stretches[-1][0] < shortest:
+            stretches[-1][0] += seconds
+            stretches[-1][1] += size
+        else:
+            stretches.append([seconds, size])
+    if len(stretches) > 1 and stretches[-1][0] < shortest:
+        seconds, size = stretches.pop()
+        stretches[-1][0] += seconds
+        stretches[-1][1] += size
+
+    peak = max(size * 8 / seconds for seconds, size in stretches if seconds > 0)
+    return round(peak), round(total_bytes * 8 / total_seconds)
+
+
+def lossless_variants_for(peak: int, average: int) -> list[dict]:
+    """The lossless ladder for one track, best first: its lossless rung with
+    the bandwidth just measured, and the AAC rungs that cost less.
+
+    Not every FLAC is big. A spoken word, a mono transfer of an old record
+    or a very quiet piece can run below what the top AAC rung declares, and
+    a player picks by declared bandwidth: offered both, it would take the
+    lossy rung for the better one and climb off the lossless stream on to
+    it. An AAC rung that is not cheaper than the real thing has no reason
+    to be on the ladder, so it is not built and not listed.
+    """
+    bandwidth = round(peak * HLS_LOSSLESS_BANDWIDTH_HEADROOM)
+    lossless = {
+        **HLS_LOSSLESS_VARIANTS[0],
+        "bandwidth": bandwidth,
+        "average_bandwidth": average,
+    }
+    return [lossless, *(variant for variant in HLS_LOSSLESS_VARIANTS[1:] if variant["bandwidth"] < bandwidth)]
+
+
 def hls_ladder_for(requested_quality: str) -> list[str]:
     """The rungs a request for `requested_quality` may be offered, best first.
 
@@ -1110,6 +1381,12 @@ def hls_ladder_for(requested_quality: str) -> list[str]:
     client that has seen a song stall asks for a lower ceiling to keep the
     player off a rung the link cannot carry.
     """
+    # A ladder of its own (see HLS_LOSSLESS_VARIANTS). This is the most it
+    # can be: a track whose lossless rung is already smaller than an AAC
+    # rung is offered less of it (see lossless_variants_for).
+    if requested_quality == HLS_LOSSLESS_QUALITY:
+        return list(HLS_LOSSLESS_LADDER)
+
     # Builds in the field ask for the retired aac_256 by name; it is the top
     # rung in all but name.
     quality = "aac_320" if requested_quality == "aac_256" else requested_quality
@@ -1130,16 +1407,28 @@ def get_requested_hls_start(request: Request, ladder: list[str]) -> str:
     """
     start = request.query_params.get("start") or ""
     start = HLS_QUALITY_SUBSTITUTIONS.get(start, start)
+    # On the lossless ladder the AAC rungs go by other names. A client that
+    # knows the rungs as aac_128 and aac_64 may say so here.
+    if start not in ladder and HLS_FMP4_TWINS.get(start) in ladder:
+        start = HLS_FMP4_TWINS[start]
     return start if start in ladder else ladder[0]
 
 
-def hls_build_states(track_id: int, fingerprint: str) -> dict[str, str]:
-    """Each rung's state for one track: "complete", "building" or "absent"."""
+def hls_build_states(
+    track_id: int,
+    fingerprint: str,
+    ladder: list[str] | None = None,
+) -> dict[str, str]:
+    """Each rung's state for one track: "complete", "building" or "absent".
+
+    The rungs of the ordinary ladder, unless another ladder (the lossless
+    one) is named.
+    """
     states: dict[str, str] = {}
     with _HLS_BUILDS_GUARD:
         building = set(_HLS_BUILDS)
-    for quality in HLS_LADDER:
-        profile = MOBILE_STREAM_PROFILES.get(quality) or {}
+    for quality in ladder or HLS_LADDER:
+        profile = hls_profile_for(quality) or {}
         paths = get_hls_cache_paths(track_id, quality, fingerprint)
         if _hls_playlist_complete(paths["playlist_path"]):
             states[quality] = "complete"
@@ -1162,6 +1451,11 @@ def build_hls_variant_playlist_url(
 
 def get_requested_hls_quality(request: Request) -> str:
     requested_quality = request.query_params.get("quality") or HLS_DEFAULT_QUALITY
+
+    # A ladder of its own, asked for by name. Whether this track can have it
+    # (its file has to be FLAC) is settled once the track is known.
+    if requested_quality == HLS_LOSSLESS_QUALITY:
+        return requested_quality
 
     # An HLS ladder is AAC-only, but a client's *preference* need not be. Map
     # the MP3 tiers onto their nearest AAC rung rather than refusing them.
@@ -1201,6 +1495,11 @@ def prepare_hls_variants_in_background(
     file_path = Path(file_path_text)
     wanted = set(ladder or HLS_LADDER)
     skip = skip or HLS_STARTUP_QUALITY
+    # The two ladders share no rung, so one of them is asked for at a time,
+    # and each has its own turn below: an ordinary ladder being built must
+    # not be the reason a lossless one is not, nor the other way about.
+    lossless = HLS_LOSSLESS_QUALITY in wanted
+    variants = HLS_LOSSLESS_VARIANTS if lossless else HLS_QUALITY_VARIANTS
 
     if not file_path.exists():
         return
@@ -1208,20 +1507,20 @@ def prepare_hls_variants_in_background(
     # Callers fire-and-forget one thread per request. Repeated requests for a
     # track whose variants are still building used to stack threads that all
     # queued on the transcode semaphore; one build per track is enough.
-    with inflight_build(f"hls:{track_id}") as owner:
+    with inflight_build(f"hls:{track_id}:lossless" if lossless else f"hls:{track_id}") as owner:
         if not owner:
             logger.debug("HLS variants for track %s already building", track_id)
             return
 
         track_stub = Track(id=track_id, file_path=file_path_text)
 
-        for variant in reversed(HLS_QUALITY_VARIANTS):
+        for variant in reversed(variants):
             quality = variant["quality"]
 
             if quality == skip or quality not in wanted:
                 continue
 
-            profile = MOBILE_STREAM_PROFILES.get(quality)
+            profile = hls_profile_for(quality)
 
             if not profile or profile.get("passthrough"):
                 continue
@@ -1760,7 +2059,7 @@ def get_hls_master_playlist(
     # is on, the top of its ladder when it names none.
     ladder = hls_ladder_for(requested_hls_quality)
     start_quality = get_requested_hls_start(request, ladder)
-    startup_profile = MOBILE_STREAM_PROFILES.get(start_quality)
+    startup_profile = hls_profile_for(start_quality)
 
     if not startup_profile or startup_profile.get("passthrough"):
         raise HTTPException(status_code=500, detail="Invalid HLS startup quality")
@@ -1770,6 +2069,36 @@ def get_hls_master_playlist(
     prefetch = request.query_params.get("prefetch") == "1"
     fingerprint = source_fingerprint(file_path)
     build_other_rungs = not fast_start_only and not prefetch
+    lossless = requested_hls_quality == HLS_LOSSLESS_QUALITY
+    variants = HLS_QUALITY_VARIANTS
+
+    if lossless:
+        require_flac_source(file_path)
+
+        # The lossless rung first, and all of it: a copy, done in a few
+        # hundredths of a second, and the playlist cannot be written without
+        # it. What it declares is measured off the segments just made.
+        lossless_playlist = ensure_hls_stream_cache(
+            track=track,
+            file_path=file_path,
+            profile=HLS_FMP4_PROFILES[HLS_LOSSLESS_QUALITY],
+            quality=HLS_LOSSLESS_QUALITY,
+            wait_for_completion=True,
+            foreground=not prefetch,
+        )
+        measured = measure_hls_playlist(lossless_playlist)
+
+        if measured is None:
+            raise HTTPException(status_code=500, detail="Failed to create HLS stream")
+
+        # This track's ladder: the AAC rungs that cost less than its
+        # lossless one. A start on a rung that is not among them is a start
+        # on the lossless rung, which is the smaller of the two.
+        variants = lossless_variants_for(*measured)
+        ladder = [variant["quality"] for variant in variants]
+        if start_quality not in ladder:
+            start_quality = HLS_LOSSLESS_QUALITY
+            startup_profile = HLS_FMP4_PROFILES[HLS_LOSSLESS_QUALITY]
 
     # The rest of the ladder is started before the wait for the first rung,
     # not after it: on a quick host all of them are done by the time this
@@ -1791,16 +2120,54 @@ def get_hls_master_playlist(
     )
 
     # A host quick enough to have finished the first rung already gets a
-    # moment to finish the others (see HLS_LADDER_HOLD_SECONDS).
-    if build_other_rungs and len(ladder) > 1 and _hls_playlist_complete(start_playlist):
+    # moment to finish the others (see HLS_LADDER_HOLD_SECONDS). Not when
+    # the first rung is the lossless one: that is finished at once on any
+    # host, so the wait would be spent on every first play, and no host
+    # converts a song three times over in the second it lasts. Its AAC
+    # rungs are listed from the next time the song is asked for.
+    if (
+        build_other_rungs
+        and len(ladder) > 1
+        and start_quality != HLS_LOSSLESS_QUALITY
+        and _hls_playlist_complete(start_playlist)
+    ):
         hold_until = time.monotonic() + HLS_LADDER_HOLD_SECONDS
         while time.monotonic() < hold_until:
-            states = hls_build_states(track.id, fingerprint)
+            states = hls_build_states(track.id, fingerprint, ladder if lossless else None)
             if all(states.get(quality) == "complete" for quality in ladder if quality in states):
                 break
             time.sleep(0.05)
 
-    lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
+    # On the lossless ladder, a starting rung that is still growing is
+    # listed with nothing above it, the lossless rung included. A player
+    # handed a growing playlist to start on and a finished one above it
+    # takes a seek past what the growing one has shown as a seek to the end:
+    # the song was over and the next one began (measured with AVPlayer, a
+    # seek six seconds into a song never played before). With only the
+    # growing rung and the ones below it, the same seek is refused and the
+    # song plays on, as it does on the ordinary ladder. The cost is one
+    # play that cannot climb, for a song nobody had asked for before, on a
+    # link thin enough for the client to have named an AAC start; the rungs
+    # above are listed from the next request. A start on the lossless rung
+    # is never growing.
+    held_back: set[str] = set()
+    if (
+        lossless
+        and start_quality != HLS_LOSSLESS_QUALITY
+        and not hls_rung_served_whole(track.id, start_quality, fingerprint)
+    ):
+        held_back = set(ladder[: ladder.index(start_quality)])
+
+    # Fragmented MP4 needs version 6 of the protocol in the rungs' own
+    # playlists (ffmpeg writes 7 there); nothing in a master asks for more
+    # than the ordinary one's 3, and 7 here says the same as the playlists
+    # under it. Every segment of an audio stream stands on its own, and
+    # saying so lets a player change rung at any of them.
+    lines = (
+        ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-INDEPENDENT-SEGMENTS"]
+        if lossless
+        else ["#EXTM3U", "#EXT-X-VERSION:3"]
+    )
 
     # A real master playlist: the ladder's rungs are listed so ABR-capable
     # players can actually adapt (the old master carried only the requested
@@ -1808,7 +2175,7 @@ def get_hls_master_playlist(
     # starting rung goes first — players start with the first variant, so
     # the client's choice lands before adaptation kicks in.
     ordered_variants = sorted(
-        (variant for variant in HLS_QUALITY_VARIANTS if variant["quality"] in ladder or variant["quality"] == start_quality),
+        (variant for variant in variants if variant["quality"] in ladder or variant["quality"] == start_quality),
         key=lambda variant: variant["quality"] != start_quality,
     )
     # aac_256, asked for by name by old builds, is not on the advertised
@@ -1820,7 +2187,7 @@ def get_hls_master_playlist(
 
     for variant in ordered_variants:
         quality = variant["quality"]
-        profile = MOBILE_STREAM_PROFILES.get(quality)
+        profile = hls_profile_for(quality)
 
         if not profile or profile.get("passthrough"):
             continue
@@ -1828,11 +2195,21 @@ def get_hls_master_playlist(
         # Only rungs that exist. Listing a variant that had not been built yet
         # invited the starving player to switch to it, and that build then
         # queued behind the one it was abandoning — or was refused outright.
+        # (The lossless rung always exists by now: it was built above.)
         if not hls_variant_listable(track.id, quality, fingerprint, start_quality):
             continue
 
+        if quality in held_back:
+            continue
+
+        # A measured rung says its average as well as its peak.
+        average = (
+            f',AVERAGE-BANDWIDTH={variant["average_bandwidth"]}'
+            if "average_bandwidth" in variant
+            else ""
+        )
         lines.append(
-            f'#EXT-X-STREAM-INF:BANDWIDTH={variant["bandwidth"]},NAME="{variant["name"]}",CODECS="{variant["codecs"]}"'
+            f'#EXT-X-STREAM-INF:BANDWIDTH={variant["bandwidth"]}{average},NAME="{variant["name"]}",CODECS="{variant["codecs"]}"'
         )
         lines.append(
             build_hls_variant_playlist_url(track.id, quality, token, fast_start_only)
@@ -1844,6 +2221,9 @@ def get_hls_master_playlist(
         media_type="application/vnd.apple.mpegurl",
         headers={"Cache-Control": "private, max-age=60", "Vary": "X-Stream-Token"},
     )
+
+
+HLS_MAP_URI_PATTERN = re.compile(r'URI="([^"]*)"')
 
 
 def render_variant_playlist(playlist_text: str, *, complete: bool, segment_url) -> list[str]:
@@ -1864,8 +2244,21 @@ def render_variant_playlist(playlist_text: str, *, complete: bool, segment_url) 
             lines.append(segment_url(Path(stripped).name))
             continue
         if not complete and stripped.startswith("#EXT-X-VERSION:"):
-            lines.append("#EXT-X-VERSION:6")
+            # At least 6. A fragmented-MP4 playlist is already at 7 and
+            # stays there.
+            version = stripped.partition(":")[2]
+            lines.append(f"#EXT-X-VERSION:{max(int(version), 6) if version.isdigit() else 6}")
             lines.append("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES")
+            continue
+        if stripped.startswith("#EXT-X-MAP:"):
+            # The init file of a fragmented-MP4 rung is fetched like a
+            # segment, so its address carries the token like one.
+            lines.append(
+                HLS_MAP_URI_PATTERN.sub(
+                    lambda match: f'URI="{segment_url(Path(match.group(1)).name)}"',
+                    stripped,
+                )
+            )
             continue
         lines.append(line)
     return lines
@@ -1886,7 +2279,7 @@ def get_hls_quality_playlist(
 
     _enforce_stream_lease(db, _stream_token_user_id(token), request)
 
-    profile = MOBILE_STREAM_PROFILES.get(quality)
+    profile = hls_profile_for(quality)
 
     if not profile or profile.get("passthrough"):
         raise HTTPException(status_code=400, detail="Invalid HLS quality")
@@ -1904,12 +2297,20 @@ def get_hls_quality_playlist(
     track_id_value = track.id
     db.close()
 
+    lossless = quality == HLS_LOSSLESS_QUALITY
+
+    if lossless:
+        require_flac_source(file_path)
+
     prefetch = request.query_params.get("prefetch") == "1"
+    # The lossless rung is a copy and is waited for: it is whole in a moment
+    # and is only ever handed out whole.
     playlist_path = ensure_hls_stream_cache(
         track=track,
         file_path=file_path,
         profile=profile,
         quality=quality,
+        wait_for_completion=lossless,
         foreground=not prefetch,
     )
 
@@ -1921,10 +2322,14 @@ def get_hls_quality_playlist(
         ).start()
 
     playlist_text = playlist_path.read_text()
-    playlist_text, complete = pace_hls_playlist(
-        hls_cache_key(track_id_value, source_fingerprint(file_path), quality, profile),
-        playlist_text,
-    )
+    if lossless:
+        # Never paced: no client was ever shown a part of it.
+        complete = HLS_END_TAG in playlist_text
+    else:
+        playlist_text, complete = pace_hls_playlist(
+            hls_cache_key(track_id_value, source_fingerprint(file_path), quality, profile),
+            playlist_text,
+        )
     segment_suffix = ("&fast_start=1" if fast_start_only else "") + ("&prefetch=1" if prefetch else "")
     rewritten_lines = render_variant_playlist(
         playlist_text,
@@ -1959,11 +2364,16 @@ def get_hls_segment(
         raise HTTPException(status_code=401, detail="Invalid or expired stream token")
 
     # Both values become path components; only ffmpeg-generated names are valid.
-    profile = MOBILE_STREAM_PROFILES.get(quality)
+    profile = hls_profile_for(quality)
     if not profile or profile.get("passthrough"):
         raise HTTPException(status_code=400, detail="Invalid HLS quality")
 
-    if not HLS_SEGMENT_NAME_PATTERN.fullmatch(segment_name):
+    # And only the names of this quality's own container: .m4s and the init
+    # file for a fragmented-MP4 rung, .ts for the rest.
+    fmp4 = hls_is_fmp4(quality)
+    name_pattern = HLS_FMP4_SEGMENT_NAME_PATTERN if fmp4 else HLS_SEGMENT_NAME_PATTERN
+
+    if not name_pattern.fullmatch(segment_name):
         raise HTTPException(status_code=404, detail="HLS segment not found")
 
     # The cache directory embeds the source fingerprint, so the track's file
@@ -1989,7 +2399,7 @@ def get_hls_segment(
 
     return FileResponse(
         path=segment_path,
-        media_type="video/mp2t",
+        media_type="video/mp4" if fmp4 else "video/mp2t",
         filename=segment_name,
         content_disposition_type="inline",
         headers={
@@ -2002,6 +2412,7 @@ def get_hls_segment(
 @router.get("/tracks/{track_id}/hls/status", tags=["tracks"])
 def get_hls_status(
     track_id: int,
+    quality: str | None = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -2013,6 +2424,9 @@ def get_hls_status(
     wait for the server, or ask for less. This is how the phone tells.
     Reads the cache directory and the list of running builds; starts
     nothing.
+
+    The rungs of the ordinary ladder, as it always was; those of the
+    lossless ladder when asked with `quality=lossless`.
     """
     track = db.query(Track).filter(Track.id == track_id).first()
 
@@ -2025,10 +2439,54 @@ def get_hls_status(
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
 
-    states = hls_build_states(track_id, source_fingerprint(file_path))
+    states = hls_build_states(
+        track_id,
+        source_fingerprint(file_path),
+        HLS_LOSSLESS_LADDER if quality == HLS_LOSSLESS_QUALITY else None,
+    )
     return {
         "building": any(state == "building" for state in states.values()),
         "qualities": states,
+    }
+
+
+def prepare_lossless_hls_stream(track: Track, file_path: Path) -> dict:
+    """A FLAC's lossless stream made ready ahead of its play: the lossless
+    rung now, and the AAC rungs under it started behind this answer, so the
+    song's first play can be offered the whole ladder."""
+    track_id = track.id
+    require_flac_source(file_path)
+
+    playlist_path = ensure_hls_stream_cache(
+        track=track,
+        file_path=file_path,
+        profile=HLS_FMP4_PROFILES[HLS_LOSSLESS_QUALITY],
+        quality=HLS_LOSSLESS_QUALITY,
+        wait_for_completion=True,
+    )
+    measured = measure_hls_playlist(playlist_path)
+
+    if measured is None:
+        raise HTTPException(status_code=500, detail="Failed to create HLS stream")
+
+    ladder = [variant["quality"] for variant in lossless_variants_for(*measured)]
+
+    if len(ladder) > 1:
+        threading.Thread(
+            target=prepare_hls_variants_in_background,
+            args=(track_id, str(file_path), ladder, HLS_LOSSLESS_QUALITY),
+            daemon=True,
+        ).start()
+
+    return {
+        "prepared": True,
+        "track_id": track_id,
+        "qualities": [
+            {
+                "quality": HLS_LOSSLESS_QUALITY,
+                "playlist": str(playlist_path),
+            }
+        ],
     }
 
 
@@ -2048,6 +2506,11 @@ def prepare_hls_stream(
 
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
+
+    if quality == HLS_LOSSLESS_QUALITY:
+        # Nothing past here needs the database (see stream_track).
+        db.close()
+        return prepare_lossless_hls_stream(track, file_path)
 
     requested_qualities = (
         [variant["quality"] for variant in HLS_QUALITY_VARIANTS]

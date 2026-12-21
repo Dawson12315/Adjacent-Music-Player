@@ -41,4 +41,8 @@
   (default 20) across HLS and mobile renditions, evicting the least recently
   played entries, and transcodes and uploads are refused when the data
   volume has less than `MIN_FREE_DISK_GB` (default 2) free. Lower both on a
-  small boot SSD.
+  small boot SSD. A FLAC streamed losslessly keeps a copy of itself in the
+  cache, cut into segments and about the size of the file (30 MB for a
+  typical CD-quality song, several times that for a high-resolution one),
+  where a converted song keeps a few megabytes; it counts toward the same
+  budget and is evicted the same way.

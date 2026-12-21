@@ -29,7 +29,7 @@ def session_days() -> int:
 
 # Bumped whenever a client-facing route or field is added. Clients compare it
 # with the version they were built against.
-API_VERSION = 25
+API_VERSION = 26
 
 # The oldest mobile build this API still serves whole.
 MIN_CLIENT_VERSION = "1.0.31"
@@ -107,6 +107,17 @@ CAPABILITIES = [
     # being built.
     "hls-ladder-start",
     "hls-status",
+    # API 26: a FLAC as an HLS stream that is still the FLAC. `quality=lossless`
+    # on the master playlist, the prepare route and the status route, for a
+    # track whose file is FLAC (400 for any other): the frames copied into
+    # fragmented-MP4 segments, not re-encoded, so a player that cannot play
+    # a FLAC as it arrives starts it at once. The rungs under it are AAC in
+    # the same container (aac_320_mp4, aac_128_mp4, aac_64_mp4), which
+    # `start=` may name, by those names or the ordinary ones. The lossless
+    # rung is in every such master but one: a master that starts on an AAC
+    # rung still growing (being built, or being shown to a client a few
+    # segments at a time) lists nothing above that rung.
+    "hls-lossless",
 ]
 
 _FFMPEG_AVAILABLE = shutil.which("ffmpeg") is not None
