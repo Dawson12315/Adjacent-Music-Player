@@ -1208,6 +1208,15 @@ def hls_cache_key(track_id: int, fingerprint: str, quality: str, profile: dict) 
     return f"hls:{track_id}:{fingerprint}:{quality}:{profile.get('cache_version', 'v1')}"
 
 
+def hls_playlist_shown_in_part(cache_key: str) -> bool:
+    """Whether a client has been handed part of this build's playlist and is
+    still being shown the rest (see pace_hls_playlist). Asked before the
+    playlist is paced for a request: the request that completes the reveal
+    is one of those the answer is for."""
+    with _HLS_FIRST_PARTIAL_GUARD:
+        return cache_key in _HLS_FIRST_PARTIAL_SERVE
+
+
 def trim_hls_playlist(playlist_text: str, allowed_segments: int) -> tuple[str, bool]:
     """The playlist cut to its first `allowed_segments` segments.
 
@@ -2226,9 +2235,11 @@ def get_hls_master_playlist(
 HLS_MAP_URI_PATTERN = re.compile(r'URI="([^"]*)"')
 
 
-def render_variant_playlist(playlist_text: str, *, complete: bool, segment_url) -> list[str]:
+def render_variant_playlist(
+    playlist_text: str, *, complete: bool, segment_url, start_at_zero: bool | None = None
+) -> list[str]:
     """ffmpeg's playlist with segment URIs rewritten, and — while it is still
-    growing — a start offset of zero.
+    growing, or for a client that watched it grow — a start offset of zero.
 
     A playlist with no end tag is "live" to the players: AVPlayer and ExoPlayer
     both begin three target durations before its end, not at the start. With
@@ -2236,14 +2247,25 @@ def render_variant_playlist(playlist_text: str, *, complete: bool, segment_url) 
     and the player then waited there for a lead it was never going to get. The
     START tag puts the playhead at zero, where the lead actually is. It needs
     protocol version 6, which the players this serves all speak.
+
+    `start_at_zero` keeps the tag on a playlist that is whole. A player that
+    first read the playlist without its end tag has taken the song for a
+    live one, and ExoPlayer decides that once: when the end tag arrives it
+    still works out where to begin as it would for a broadcast. With the tag
+    gone from that last answer, a song Android had loaded ahead of its turn
+    began three target durations from its end, and played its last ten
+    seconds. Left unsaid, the tag goes on a growing playlist only.
     """
+    if start_at_zero is None:
+        start_at_zero = not complete
+
     lines: list[str] = []
     for line in playlist_text.splitlines():
         stripped = line.strip()
         if stripped and not stripped.startswith("#"):
             lines.append(segment_url(Path(stripped).name))
             continue
-        if not complete and stripped.startswith("#EXT-X-VERSION:"):
+        if start_at_zero and stripped.startswith("#EXT-X-VERSION:"):
             # At least 6. A fragmented-MP4 playlist is already at 7 and
             # stays there.
             version = stripped.partition(":")[2]
@@ -2322,18 +2344,23 @@ def get_hls_quality_playlist(
         ).start()
 
     playlist_text = playlist_path.read_text()
+    watched_growing = False
     if lossless:
         # Never paced: no client was ever shown a part of it.
         complete = HLS_END_TAG in playlist_text
     else:
-        playlist_text, complete = pace_hls_playlist(
-            hls_cache_key(track_id_value, source_fingerprint(file_path), quality, profile),
-            playlist_text,
-        )
+        cache_key = hls_cache_key(track_id_value, source_fingerprint(file_path), quality, profile)
+        # Before the pacing, which forgets the build once it has shown all
+        # of it: this may be the answer that shows the last of it.
+        watched_growing = hls_playlist_shown_in_part(cache_key)
+        playlist_text, complete = pace_hls_playlist(cache_key, playlist_text)
     segment_suffix = ("&fast_start=1" if fast_start_only else "") + ("&prefetch=1" if prefetch else "")
     rewritten_lines = render_variant_playlist(
         playlist_text,
         complete=complete,
+        # A player that watched the playlist grow is told where to start on
+        # the whole one as well (see render_variant_playlist).
+        start_at_zero=not complete or watched_growing,
         segment_url=lambda name: f"/api/tracks/{track_id_value}/hls/{quality}/{name}?token={token}{segment_suffix}",
     )
 

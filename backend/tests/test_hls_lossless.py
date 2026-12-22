@@ -703,6 +703,18 @@ def test_a_start_rung_still_growing_is_listed_with_nothing_above_it(client, flac
     later = _master(client, track_id, token, quality="lossless", start="aac_128", prefetch=1)
     assert _rungs(later.text) == ["aac_128_mp4", "lossless"]
 
+    # The answer that shows that player the last of the playlist still says
+    # where to start: it took the song for a live one at its first read, and
+    # ExoPlayer, left to itself, then began ten seconds from the end.
+    last = client.get(f"{base}/index.m3u8?token={token}&prefetch=1")
+    assert last.headers["cache-control"] == "private, max-age=60"
+    assert "#EXT-X-ENDLIST" in last.text.splitlines()
+    assert "#EXT-X-START:TIME-OFFSET=0,PRECISE=YES" in last.text.splitlines()
+    # A player that comes to it new is handed the whole playlist, plain.
+    fresh = client.get(f"{base}/index.m3u8?token={token}&prefetch=1").text.splitlines()
+    assert "#EXT-X-ENDLIST" in fresh
+    assert not any(line.startswith("#EXT-X-START") for line in fresh)
+
 
 @needs_ffmpeg
 def test_a_rung_below_a_growing_start_is_still_listed_and_one_above_is_not(client, flac_song, tmp_path, monkeypatch):

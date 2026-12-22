@@ -116,6 +116,40 @@ def test_a_growing_playlist_tells_the_player_to_start_at_zero():
     assert "#EXT-X-VERSION:3" in done
 
 
+def test_a_playlist_a_player_watched_grow_still_says_where_to_start_when_it_is_whole():
+    """ExoPlayer decides once, at the first read, that a song with no end tag
+    is live; handed the whole playlist without the tag it began a song it
+    had loaded ahead three target durations from the end."""
+    text = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4.0,\nsegment_00000.ts\n#EXT-X-ENDLIST\n"
+    url = lambda name: f"/s/{name}?token=t"
+    whole = t.render_variant_playlist(text, complete=True, start_at_zero=True, segment_url=url)
+    assert "#EXT-X-START:TIME-OFFSET=0,PRECISE=YES" in whole
+    assert "#EXT-X-VERSION:6" in whole and "#EXT-X-VERSION:3" not in whole
+    assert whole[-1] == "#EXT-X-ENDLIST"
+    # Nobody watched it grow: the playlist as it always was.
+    plain = t.render_variant_playlist(text, complete=True, start_at_zero=False, segment_url=url)
+    assert not any(line.startswith("#EXT-X-START") for line in plain)
+
+
+def test_the_answer_that_shows_the_last_of_a_build_is_still_one_for_a_player_that_watched():
+    t._HLS_FIRST_PARTIAL_SERVE.clear()
+    key = "hls:9:f:aac_320:v1"
+    growing = "\n".join(PLAYLIST.splitlines()[:8]) + "\n"
+
+    # Nobody has been shown anything yet.
+    assert not t.hls_playlist_shown_in_part(key)
+    t.pace_hls_playlist(key, growing, now=10.0)
+    assert t.hls_playlist_shown_in_part(key)
+
+    # The request that reveals the rest: asked before the pacing, it is
+    # still a watcher's; afterwards the build is forgotten and a player
+    # that comes to it new is handed a plain, whole playlist.
+    assert t.hls_playlist_shown_in_part(key)
+    final, complete = t.pace_hls_playlist(key, PLAYLIST, now=10.0 + 60)
+    assert complete and final == PLAYLIST
+    assert not t.hls_playlist_shown_in_part(key)
+
+
 def test_a_warm_up_alone_on_the_box_uses_every_core(quick_waits):
     assert not t.foreground_build_active()
     assert t.ffmpeg_thread_args(foreground=False) == []
