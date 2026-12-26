@@ -37,6 +37,10 @@ services:
       # server. Without it the server runs but no admin can be made. Any
       # value of your own (openssl rand -hex 16). Not needed again afterwards.
       - SETUP_TOKEN=${SETUP_TOKEN:-}
+      # Only for a library whose old tags are in a code page that cannot be
+      # told from Western text by looking (gbk, shift_jis, euc_kr, cp1253).
+      # Empty means none. See docs/library-scan.md.
+      - LEGACY_TAG_ENCODING=${LEGACY_TAG_ENCODING:-}
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8000/api/health/live"]
       interval: 30s

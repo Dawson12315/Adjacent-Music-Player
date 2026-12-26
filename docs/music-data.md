@@ -45,6 +45,12 @@ nothing else. Nothing about the people using the server is sent: no account,
 no listening history, no play counts. Adjacent does not scrobble: plays are
 counted on the server, for its own stats and recommendations, and stay there.
 
+One thing sends more, and only if an admin switches it on: **Fill gaps from
+MusicBrainz**, which looks up records whose files do not say what they are.
+It sends the album and artist names of the folders it looks up, or the track
+lengths of a folder with no names. What it may and may not change is in
+[How Adjacent reads your library](library-scan.md#filling-in-what-the-files-do-not-say).
+
 Each request carries a User-Agent naming Adjacent and a contact address, as
 both services require. Set `MUSICBRAINZ_EMAIL` to use your own address; the
 project's is sent otherwise.

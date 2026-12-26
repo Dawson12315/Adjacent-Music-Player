@@ -64,43 +64,60 @@ def test_lrc_is_parsed_into_timed_lines_and_plain_text():
 
 
 def test_every_container_s_lyrics_tag_is_read(tmp_path):
-    from mutagen import File
-    from mutagen.id3 import ID3, SYLT, USLT, Encoding
+    from tag_writer import id3_lyrics, id3_timed_lyrics, mp4_text, write_id3, write_mp4, write_vorbis
 
     from app.services.lyrics_files import extract_lyrics_from_tags
 
     mp3 = tmp_path / "t.mp3"
     shutil.copy(FIXTURES / "tagged.mp3", mp3)
-    tags = ID3(str(mp3))
-    tags.add(USLT(encoding=Encoding.UTF8, lang="eng", desc="", text="Long way round\nDown the road"))
-    tags.add(SYLT(encoding=Encoding.UTF8, lang="eng", format=2, type=1, text=[("Long way round", 1200), ("Down the road", 4800)]))
-    tags.save()
+    write_id3(
+        mp3,
+        [id3_lyrics("Long way round\nDown the road"), id3_timed_lyrics([("Long way round", 1200), ("Down the road", 4800)])],
+        keep=True,
+    )
     got = extract_lyrics_from_tags(str(mp3))
     assert got["plain"] == "Long way round\nDown the road"
     assert got["synced"] == [[1.2, "Long way round"], [4.8, "Down the road"]]
 
     m4a = tmp_path / "t.m4a"
     shutil.copy(FIXTURES / "tagged.m4a", m4a)
-    audio = File(str(m4a))
-    audio.tags["\xa9lyr"] = [LRC]
-    audio.save()
+    write_mp4(m4a, [mp4_text(b"\xa9lyr", LRC)], keep=True)
     got = extract_lyrics_from_tags(str(m4a))
     assert got["synced"][0] == [1.2, "Long way round"], "LRC inside the tag is understood as timed"
 
     for name in ("tagged.flac", "tagged.ogg", "tagged.opus"):
         target = tmp_path / name
         shutil.copy(FIXTURES / name, target)
-        audio = File(str(target))
-        audio.tags["LYRICS"] = "Plain words\nSecond line"
-        audio.save()
+        write_vorbis(target, [("LYRICS", "Plain words\nSecond line")], keep=True)
         got = extract_lyrics_from_tags(str(target))
         assert got == {"plain": "Plain words\nSecond line", "synced": None}, name
 
     assert extract_lyrics_from_tags(str(FIXTURES / "tagged.mp3")) is None
 
 
+@pytest.mark.parametrize("timed_first", [True, False])
+def test_a_file_with_its_words_twice_gives_timing_from_one_and_words_from_the_other(tmp_path, timed_first):
+    from tag_writer import write_vorbis
+
+    from app.services.lyrics_files import extract_lyrics_from_tags
+
+    timed = "[00:01.00]First line\n[00:04.50]Second line\n[00:09.00]After the break"
+    plain = "First line\nSecond line\n\nAfter the break"
+    target = tmp_path / "both.flac"
+    shutil.copyfile(FIXTURES / "untagged.flac", target)
+    comments = [("LYRICS", timed), ("UNSYNCEDLYRICS", plain)]
+    write_vorbis(target, comments if timed_first else comments[::-1], keep=True)
+
+    found = extract_lyrics_from_tags(str(target))
+    # The verse break only the plain copy has is kept...
+    assert found["plain"] == plain
+    # ...and so is the timing only the other copy has.
+    assert [line for _at, line in found["synced"]] == ["First line", "Second line", "After the break"]
+    assert found["synced"][1][0] == pytest.approx(4.5, abs=0.01) or found["synced"][1][0] == 4500
+
+
 def test_a_sidecar_is_read_and_the_tag_wins_over_it(tmp_path):
-    from mutagen.id3 import ID3, USLT, Encoding
+    from tag_writer import id3_lyrics, write_id3
 
     from app.services.lyrics_files import lyrics_from_file, sidecar_path_for
 
@@ -113,9 +130,7 @@ def test_a_sidecar_is_read_and_the_tag_wins_over_it(tmp_path):
     found = lyrics_from_file(str(song))
     assert found["source"] == "sidecar" and found["synced"][0] == [1.2, "Long way round"]
 
-    tags = ID3(str(song))
-    tags.add(USLT(encoding=Encoding.UTF8, lang="eng", desc="", text="From the tag"))
-    tags.save()
+    write_id3(song, [id3_lyrics("From the tag")], keep=True)
     found = lyrics_from_file(str(song))
     assert found["source"] == "embedded" and found["plain"] == "From the tag"
 
@@ -131,7 +146,7 @@ def test_a_sidecar_is_read_and_the_tag_wins_over_it(tmp_path):
 
 
 def test_the_scan_imports_backfills_and_follows_sidecars(client, db_session_factory, tmp_path, monkeypatch):
-    from mutagen.id3 import ID3, USLT, Encoding
+    from tag_writer import id3_lyrics, write_id3
 
     from app.models.track import Track
     from app.models.track_lyrics import TrackLyrics
@@ -142,9 +157,7 @@ def test_the_scan_imports_backfills_and_follows_sidecars(client, db_session_fact
     lib.mkdir()
     tagged = lib / "Tagged.mp3"
     shutil.copy(FIXTURES / "tagged.mp3", tagged)
-    tags = ID3(str(tagged))
-    tags.add(USLT(encoding=Encoding.UTF8, lang="eng", desc="", text="Words in the tag"))
-    tags.save()
+    write_id3(tagged, [id3_lyrics("Words in the tag")], keep=True)
     with_sidecar = lib / "Sidecar.flac"
     shutil.copy(FIXTURES / "tagged.flac", with_sidecar)
     (lib / "Sidecar.lrc").write_text(LRC, encoding="utf-8")

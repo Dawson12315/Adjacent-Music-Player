@@ -35,4 +35,9 @@ class AppSetting(Base):
     # MusicBrainz (services/music_data.py). On by default: it needs no key
     # and no account, and it is what radio and the recommender stand on.
     music_data_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    # Ask MusicBrainz about what the files do not say (no title, no artist,
+    # no year) and fill it in where the answer leaves no doubt
+    # (services/metadata_lookup.py). Off by default: it sends the names of
+    # the albums and artists it asks about.
+    lookup_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
     music_data_time = Column(String, nullable=True)

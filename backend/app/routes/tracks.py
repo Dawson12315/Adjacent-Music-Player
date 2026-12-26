@@ -54,6 +54,7 @@ from app.services.metadata_normalizer import normalize_genre_list
 from app.services.recommendations.rec_cache import invalidate_library_caches
 from app.services.musicbrainz import find_recording_mbid
 from app.utils.artist_normalization import normalize_artist_name
+from app.utils.files import converted_extension
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +225,46 @@ MEDIA_TYPES_BY_EXTENSION = {
     ".aiff": "audio/aiff",
     ".wma": "audio/x-ms-wma",
 }
+
+
+# Converted sources
+# What "the file itself" is for a file no player takes (see
+# utils/files.CONVERTED_AUDIO_EXTENSIONS). An AIFF, or a lossless WMA, is
+# handed over as a FLAC of the same samples; any other WMA as the best AAC
+# the server makes, which is the very file a phone asking for that quality
+# gets, so the two share one cache entry.
+#
+# The FLAC profile is kept out of MOBILE_STREAM_PROFILES on purpose: it is
+# not a quality a client can ask for. It is made once, the first time the
+# song is played at Original or in the web player, and kept in the mobile
+# cache under the source's identity like every other conversion.
+SOURCE_FLAC_QUALITY = "source_flac"
+SOURCE_FLAC_PROFILE = {
+    "label": "Original (as FLAC)",
+    "extension": ".flac",
+    "media_type": "audio/flac",
+    "cache_version": "v1",
+    "ffmpeg_args": [
+        "-map", "0:a:0",
+        "-vn",
+        "-sn",
+        "-dn",
+        "-map_metadata", "-1",
+        "-codec:a", "flac",
+    ],
+}
+SOURCE_LOSSY_QUALITY = "aac_320"
+
+
+def source_conversion_for(file_path: Path, stream_ext: str | None = None) -> tuple[str, dict] | None:
+    """The conversion a file no player takes is handed over as: the name it
+    is cached under and its profile. None for a file handed over as it is."""
+    converted = converted_extension(file_path, stream_ext)
+    if converted == "flac":
+        return SOURCE_FLAC_QUALITY, SOURCE_FLAC_PROFILE
+    if converted == "m4a":
+        return SOURCE_LOSSY_QUALITY, MOBILE_STREAM_PROFILES[SOURCE_LOSSY_QUALITY]
+    return None
 
 
 def media_type_for(file_path: Path) -> str:
@@ -693,6 +734,16 @@ def require_flac_source(file_path: Path) -> None:
         )
 
 
+def require_lossless_source(file_path: Path, stream_ext: str | None = None) -> None:
+    """A lossless stream can be made of this file: it is a FLAC, or it is
+    handed over as one (an AIFF, a lossless WMA). Nothing is converted here;
+    the build does that (see ensure_hls_stream_cache)."""
+    conversion = source_conversion_for(file_path, stream_ext)
+    if conversion is not None and conversion[0] == SOURCE_FLAC_QUALITY:
+        return
+    require_flac_source(file_path)
+
+
 # HLS cache path helper
 def get_hls_cache_paths(track_id: int, quality: str, fingerprint: str):
     track_dir = HLS_CACHE_ROOT / f"track_{track_id}_{fingerprint}" / quality
@@ -972,6 +1023,36 @@ def ensure_mobile_stream_cache(
     return cached_file_path
 
 
+def playable_source(track: Track, file_path: Path, foreground: bool = True) -> tuple[Path, str]:
+    """The file to hand a client that asks for the song itself, and its
+    content type: the library's file, or the copy of one no player takes,
+    converted now if this is the first time it is asked for."""
+    conversion = source_conversion_for(file_path, getattr(track, "stream_ext", None))
+    if conversion is None:
+        return file_path, media_type_for(file_path)
+
+    quality, profile = conversion
+    converted = ensure_mobile_stream_cache(
+        track=track,
+        file_path=file_path,
+        profile=profile,
+        quality=quality,
+        foreground=foreground,
+    )
+    return converted, profile["media_type"]
+
+
+def lossless_source(track: Track, file_path: Path, foreground: bool = True) -> Path:
+    """The FLAC a lossless stream is cut from: the file itself, or the FLAC
+    an AIFF or a lossless WMA is handed over as. 400 for anything else."""
+    conversion = source_conversion_for(file_path, getattr(track, "stream_ext", None))
+    if conversion is not None and conversion[0] == SOURCE_FLAC_QUALITY:
+        return playable_source(track, file_path, foreground=foreground)[0]
+
+    require_flac_source(file_path)
+    return file_path
+
+
 # HLS streaming cache helper
 def _hls_segment_count(track_dir: Path) -> int:
     try:
@@ -1110,6 +1191,15 @@ def ensure_hls_stream_cache(
 
             track_dir.mkdir(parents=True, exist_ok=True)
 
+            # The lossless rung is a copy of a FLAC's own frames, so for an
+            # AIFF it is cut from the FLAC the AIFF is handed over as. Every
+            # other rung is encoded, and from the file itself.
+            source_path = (
+                lossless_source(track, file_path, foreground=foreground)
+                if quality == HLS_LOSSLESS_QUALITY
+                else file_path
+            )
+
             ffmpeg_command = [
                 "ffmpeg",
                 "-y",
@@ -1118,7 +1208,7 @@ def ensure_hls_stream_cache(
                 "-loglevel",
                 "error",
                 "-i",
-                str(file_path),
+                str(source_path),
                 *get_hls_ffmpeg_args(profile),
                 "-f",
                 "hls",
@@ -1896,10 +1986,15 @@ def stream_track(
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
 
+    # An AIFF or a WMA goes out as the copy a browser can play.
+    served_path, media_type = playable_source(track, file_path)
+    if served_path != file_path:
+        _touch_cache_entry(served_path)
+
     return FileResponse(
-        path=file_path,
-        media_type=media_type_for(file_path),
-        filename=file_path.name,
+        path=served_path,
+        media_type=media_type,
+        filename=Path(file_path.name).with_suffix(served_path.suffix).name,
         content_disposition_type="inline",
         headers={"Cache-Control": "private, max-age=3600, no-transform"},
     )
@@ -1951,6 +2046,9 @@ def prepare_mobile_stream_cache(
         raise HTTPException(status_code=404, detail="File not found")
 
     if profile.get("passthrough"):
+        # A file that is handed over as a copy has its copy made now.
+        if source_conversion_for(file_path, track.stream_ext) is not None:
+            playable_source(track, file_path, foreground=False)
         return {"prepared": True, "passthrough": True}
     else:
         cached_file_path = ensure_mobile_stream_cache(
@@ -2009,11 +2107,17 @@ def mobile_stream_track(
     source_extension = file_path.suffix.lower()
 
     if profile.get("passthrough"):
+        # The file as it is; for an AIFF or a WMA, the copy a player takes.
+        served_path, media_type = playable_source(
+            track,
+            file_path,
+            foreground=request.query_params.get("prefetch") != "1",
+        )
         return range_file_response(
             request=request,
-            file_path=file_path,
-            media_type=media_type_for(file_path),
-            filename=f"track-{track_id_value}{source_extension}",
+            file_path=served_path,
+            media_type=media_type,
+            filename=f"track-{track_id_value}{served_path.suffix.lower() or source_extension}",
         )
 
     output_extension = profile["extension"]
@@ -2082,7 +2186,7 @@ def get_hls_master_playlist(
     variants = HLS_QUALITY_VARIANTS
 
     if lossless:
-        require_flac_source(file_path)
+        require_lossless_source(file_path, track.stream_ext)
 
         # The lossless rung first, and all of it: a copy, done in a few
         # hundredths of a second, and the playlist cannot be written without
@@ -2322,7 +2426,7 @@ def get_hls_quality_playlist(
     lossless = quality == HLS_LOSSLESS_QUALITY
 
     if lossless:
-        require_flac_source(file_path)
+        require_lossless_source(file_path, track.stream_ext)
 
     prefetch = request.query_params.get("prefetch") == "1"
     # The lossless rung is a copy and is waited for: it is whole in a moment
@@ -2482,7 +2586,7 @@ def prepare_lossless_hls_stream(track: Track, file_path: Path) -> dict:
     rung now, and the AAC rungs under it started behind this answer, so the
     song's first play can be offered the whole ladder."""
     track_id = track.id
-    require_flac_source(file_path)
+    require_lossless_source(file_path, track.stream_ext)
 
     playlist_path = ensure_hls_stream_cache(
         track=track,

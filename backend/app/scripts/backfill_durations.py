@@ -1,18 +1,15 @@
 from pathlib import Path
 
-from mutagen import File
-
 from app.db import SessionLocal
 from app.models.track import Track
+from app.services.tag_reader import UnreadableAudio, read_audio
 
 
 def read_duration_seconds(file_path: str) -> float | None:
-    audio = File(file_path)
-
-    if audio is None:
+    try:
+        return read_audio(file_path).length
+    except UnreadableAudio:
         return None
-
-    return getattr(getattr(audio, "info", None), "length", None)
 
 
 def backfill_durations(batch_size: int = 250):

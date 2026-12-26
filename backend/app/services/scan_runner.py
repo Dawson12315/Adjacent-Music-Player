@@ -40,6 +40,11 @@ _progress = {
     "source": None,
     # How many folders a scoped scan walked; None for the whole library.
     "folders": None,
+    # Whether this scan reads every known file again (POST /scan?reread=1).
+    "reread": False,
+    # What the last finished scan did beyond adding tracks: rows re-read,
+    # copies skipped, records regrouped, covers found. None until one ends.
+    "summary": None,
 }
 
 
@@ -58,12 +63,15 @@ def is_scan_running() -> bool:
         return _scan_thread is not None and _scan_thread.is_alive()
 
 
-def start_scan_background(limit: int, within=None, source: str = "manual", on_done=None) -> dict:
+def start_scan_background(
+    limit: int, within=None, source: str = "manual", on_done=None, reread: bool = False
+) -> dict:
     """Returns {"started": bool, "reason": str}.
 
     `within` scopes the walk to those folders (see scanner.walk_roots);
     `on_done` is called once with the outcome when the scan has finished and
-    released its lock, however it ended.
+    released its lock, however it ended. `reread` reads every known file
+    again (see scanner.scan_directory).
     """
     global _scan_thread
 
@@ -88,11 +96,12 @@ def start_scan_background(limit: int, within=None, source: str = "manual", on_do
             finished_at=None,
             source=source,
             folders=len(within) if within is not None else None,
+            reread=bool(reread),
         )
 
         _scan_thread = threading.Thread(
             target=_run_scan,
-            args=(limit, within, source, on_done),
+            args=(limit, within, source, on_done, reread),
             name="library-scan",
             daemon=True,
         )
@@ -101,7 +110,7 @@ def start_scan_background(limit: int, within=None, source: str = "manual", on_do
     return {"started": True, "reason": "started"}
 
 
-def _run_scan(limit: int, within=None, source: str = "manual", on_done=None):
+def _run_scan(limit: int, within=None, source: str = "manual", on_done=None, reread: bool = False):
     heartbeat = JobHeartbeat("scan")
     outcome = {"ok": False, "added": 0, "error": None, "source": source}
 
@@ -117,8 +126,13 @@ def _run_scan(limit: int, within=None, source: str = "manual", on_done=None):
             limit=limit,
             progress_callback=on_progress,
             within=within,
+            reread=reread,
         )
-        _update_progress(added=result["added"], last_result="completed")
+        summary = {
+            key: result.get(key, 0)
+            for key in ("moved", "refreshed", "healed", "topped_up", "reread", "copies_skipped", "regrouped", "covers")
+        }
+        _update_progress(added=result["added"], last_result="completed", summary=summary)
         outcome.update(ok=True, added=result["added"])
         logger.info("Background scan finished: %s tracks added", result["added"])
     except ValueError as error:
@@ -153,6 +167,15 @@ def _run_scan(limit: int, within=None, source: str = "manual", on_done=None):
             release_job_lock(db, "scan")
         finally:
             db.close()
+
+        # What the files do not say, asked of MusicBrainz: only where an
+        # admin has switched that on.
+        try:
+            from app.services.metadata_lookup import start_after_scan
+
+            start_after_scan()
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not start the MusicBrainz lookups after the scan", exc_info=True)
 
         if on_done is not None:
             try:

@@ -29,7 +29,7 @@ def session_days() -> int:
 
 # Bumped whenever a client-facing route or field is added. Clients compare it
 # with the version they were built against.
-API_VERSION = 26
+API_VERSION = 28
 
 # The oldest mobile build this API still serves whole.
 MIN_CLIENT_VERSION = "1.0.31"
@@ -118,6 +118,18 @@ CAPABILITIES = [
     # rung still growing (being built, or being shown to a client a few
     # segments at a time) lists nothing above that rung.
     "hls-lossless",
+    # API 27: the scanner reads more of what a library carries. `year` on a
+    # track; album covers found inside the files or beside them; POST
+    # /scan?reread=1 reads every known file again (what was changed by hand
+    # is kept), and /scan/progress says so (`reread`) and what the last scan
+    # did beyond adding tracks (`summary`).
+    "track-year",
+    "scan-reread",
+    # API 28: what the files do not say can be asked of MusicBrainz, where
+    # an admin switches it on (`lookup_enabled` in /settings). GET
+    # /scan/lookups lists every field it filled; POST /scan/lookups/run,
+    # /stop and /undo start it, stop it and put fields back.
+    "scan-lookups",
 ]
 
 _FFMPEG_AVAILABLE = shutil.which("ffmpeg") is not None

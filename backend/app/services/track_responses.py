@@ -6,7 +6,6 @@ page cost 864 queries. This module batches artwork resolution into two IN
 queries per request and gives every route the same response shape.
 """
 
-import os
 
 from sqlalchemy import func, literal
 from sqlalchemy.orm import Session, selectinload
@@ -16,6 +15,7 @@ from app.models.artist_artwork import ArtistArtwork
 from app.models.track import Track
 from app.schemas.track import TrackResponse
 from app.utils.artist_normalization import normalize_artist_name
+from app.utils.files import served_extension
 
 # Stays under SQLite's bound-parameter ceiling.
 _IN_CHUNK_SIZE = 500
@@ -148,6 +148,7 @@ def build_track_response_from_maps(
         artists=[item.artist_name for item in track.track_artists if item.artist_name],
         album_artist=record_artist(track),
         file_path=track.file_path,
+        file_ext=file_extension_of(track.file_path, getattr(track, "stream_ext", None)),
         artwork_path=album_artwork_path,
         album_artwork_path=album_artwork_path,
         artist_artwork_path=artist_artwork_path,
@@ -159,6 +160,7 @@ def build_track_response_from_maps(
         duration_seconds=track.duration_seconds,
         track_number=track.track_number or None,
         disc_number=track.disc_number,
+        year=getattr(track, "year", None),
         vocal_state=track.vocal_state,
         language=track.language,
         explicit_state=track.explicit_state,
@@ -205,9 +207,12 @@ LIST_FIELDS = (
 )
 
 
-def file_extension_of(file_path: str | None) -> str | None:
-    extension = os.path.splitext(file_path or "")[1].lstrip(".").lower()
-    return extension or None
+def file_extension_of(file_path: str | None, stream_ext: str | None = None) -> str | None:
+    """The kind of file a client is handed at Original quality: the file's
+    own extension, or what a file no player takes is converted to (an AIFF
+    is handed over as a FLAC). A client names its cache by this and decides
+    how to play the song from it, so it has to be what actually arrives."""
+    return served_extension(file_path, stream_ext)
 
 
 def track_load_options(fields: str | None = None) -> list:
@@ -237,7 +242,7 @@ def build_track_list_items(db: Session, tracks: list[Track]) -> list[dict]:
                 "album_artwork_path": album_artwork_path,
                 "artist_artwork_path": artist_map.get(normalize_artist_name(track.artist)),
                 "duration_seconds": track.duration_seconds,
-                "file_ext": file_extension_of(track.file_path),
+                "file_ext": file_extension_of(track.file_path, getattr(track, "stream_ext", None)),
                 "track_number": track.track_number or None,
             }
         )

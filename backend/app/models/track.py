@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Column, DateTime, Float, Index, Integer, String, func
+from sqlalchemy import BigInteger, Column, DateTime, Float, Index, Integer, String, Text, func
 from sqlalchemy.orm import relationship
 
 from app.db import Base
@@ -61,6 +61,30 @@ class Track(Base):
     # tag has not been read yet (rows from before the column existed; the
     # scanner reads them once); "" means read, and the file carries none.
     album_artist = Column(String, nullable=True)
+    # The year the record came out: the date tag, else the year written on
+    # the album's folder.
+    year = Column(Integer, nullable=True)
+    # What the scanner last derived for this row and where from, as JSON:
+    # {"title": ["tag", "In the Flesh?"], "album": ["folder", "The Wall"]}.
+    # A field whose value in the row differs from the one noted here was
+    # changed by a person (or their script) since, and a re-read of the
+    # library leaves it alone.
+    scan_record = Column(Text, nullable=True)
+    # Which version of the reader last read the file (scanner.SCAN_VERSION).
+    # Rows below the current one are read once more as a scan passes them,
+    # for what older readers did not take: the year, the disc a folder
+    # names, the compilation flag. Null on rows from before the column.
+    scan_version = Column(Integer, nullable=True)
+    # What the file is handed over as where a client asks for the file
+    # itself, for a file no player takes as it is: "flac" for an AIFF or a
+    # lossless WMA, "m4a" for any other WMA (see
+    # utils/files.CONVERTED_AUDIO_EXTENSIONS). Null for every file that is
+    # handed over as it is, which is nearly all of them.
+    stream_ext = Column(String, nullable=True)
+    # When MusicBrainz was last asked about what this file does not say
+    # (services/metadata_lookup.py). Null until the first time; only ever
+    # set while an admin has the lookups switched on.
+    lookup_checked_at = Column(DateTime, nullable=True)
     # When the file was last read for lyrics (its tags and any sidecar).
     # Null until the first read, which the scanner does as its walk passes.
     lyrics_checked_at = Column(DateTime, nullable=True)

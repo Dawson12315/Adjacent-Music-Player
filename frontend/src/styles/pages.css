@@ -1306,3 +1306,45 @@
 .theme-row__text { color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-normal); max-width: 60ch; }
 .theme-wearing { margin-top: var(--space-5); padding-top: var(--space-3); border-top: 1px solid var(--border-subtle); color: var(--text-muted); font-size: var(--text-xs); }
 .home__day-line { color: var(--blue-300); }
+
+/* What lookups filled in, under the lookups card: one file a row, the
+ * fields under its name, and the way to put them back. */
+.lookup-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+  max-height: 22rem;
+  overflow-y: auto;
+}
+
+.lookup-list__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+  align-items: start;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-2xs);
+}
+
+.lookup-list__file {
+  grid-column: 1 / -1;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.lookup-list__changes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: var(--text-muted);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+
+.lookup-list__source {
+  color: var(--text-secondary);
+  text-decoration: underline;
+}

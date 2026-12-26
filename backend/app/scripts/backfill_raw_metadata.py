@@ -1,45 +1,20 @@
-from mutagen import File
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
 from app.models.track import Track
-
-
-def _first_tag_value(tags, keys):
-    if not tags:
-        return None
-
-    for key in keys:
-        value = tags.get(key)
-        if value is None:
-            continue
-
-        if isinstance(value, list) and value:
-            return str(value[0]).strip() or None
-
-        text = str(value).strip()
-        if text:
-            return text
-
-    return None
+from app.services.metadata import extract_track_metadata
 
 
 def read_metadata(file_path: str):
-    audio = File(file_path, easy=True)
-
-    if not audio:
-        return {
-            "title": None,
-            "artist": None,
-            "album": None,
-        }
-
-    tags = audio.tags or {}
+    try:
+        metadata = extract_track_metadata(file_path)
+    except Exception:  # noqa: BLE001 - a file that cannot be read has no tags to give
+        metadata = {}
 
     return {
-        "title": _first_tag_value(tags, ["title"]),
-        "artist": _first_tag_value(tags, ["artist", "albumartist"]),
-        "album": _first_tag_value(tags, ["album"]),
+        "title": metadata.get("title"),
+        "artist": metadata.get("artist") or metadata.get("album_artist"),
+        "album": metadata.get("album"),
     }
 
 

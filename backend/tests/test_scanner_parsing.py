@@ -139,7 +139,10 @@ def test_an_untagged_soundtrack_file_is_not_an_artist_called_07():
     assert fields["album"] == "Dune - Part Two - Original Motion Picture Soundtrack"
     assert fields["title"] == "Southern Messiah"
     assert fields["track_number"] == 7
-    assert fields["sources"] == {"title": "filename", "artist": "folder", "album": "folder"}
+    # The sources name every field now; these three are the ones this is about.
+    named = {field: fields["sources"][field] for field in ("title", "artist", "album")}
+    assert named == {"title": "filename", "artist": "folder", "album": "folder"}
+    assert fields["year"] == 2024 and fields["sources"]["year"] == "folder"
 
 
 def test_the_album_artist_tag_stands_in_for_a_missing_artist():
@@ -160,7 +163,9 @@ def test_a_tagged_file_is_untouched_by_the_fallbacks():
         "/m",
     )
     assert (fields["artist"], fields["album"], fields["title"], fields["track_number"]) == ("Gucci Mane", "Trap-a-Thon", "Aw-Man", 7)
-    assert fields["sources"] == {"title": "tag", "artist": "tag", "album": "tag"}
+    named = {field: fields["sources"][field] for field in ("title", "artist", "album")}
+    assert named == {"title": "tag", "artist": "tag", "album": "tag"}
+    assert fields["sources"]["track_number"] == "tag"
 
 
 def test_a_title_tag_that_is_just_the_filename_is_parsed_like_one():

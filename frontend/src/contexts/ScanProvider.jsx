@@ -51,7 +51,13 @@ export function ScanProvider({ children }) {
 
       if (next.last_result === "completed") {
         if (added > 0 || !fromWatch) await refreshLibrary();
-        if (!fromWatch) {
+        if (next.reread) {
+          const read = next.summary?.reread || 0;
+          notify(
+            `Library read again: ${read.toLocaleString()} track${read === 1 ? "" : "s"} checked` +
+              (added > 0 ? `, ${added} new track${plural} added.` : "."),
+          );
+        } else if (!fromWatch) {
           notify(`Library scan completed. Added ${added} new track${plural}.`);
         } else if (added > 0) {
           notify(`${added} new track${plural} picked up from the music folder.`);
@@ -114,8 +120,8 @@ export function ScanProvider({ children }) {
   const pollQuickly = isScanning || progress === null;
   usePolling(fetchProgress, pollQuickly ? SCAN_POLL_MS : WATCH_POLL_MS, pollQuickly || watching);
 
-  const startScan = useCallback(async () => {
-    const result = await settingsService.scanLibrary();
+  const startScan = useCallback(async ({ reread = false } = {}) => {
+    const result = await settingsService.scanLibrary(undefined, { reread });
 
     if (result.started) {
       wasRunningRef.current = true;
@@ -127,8 +133,9 @@ export function ScanProvider({ children }) {
         files_seen: 0,
         added: 0,
         error: null,
+        reread,
       }));
-      notify("Library scan started.");
+      notify(reread ? "Reading every file again." : "Library scan started.");
     } else {
       notify("A scan is already running.");
     }

@@ -85,6 +85,10 @@ ARTIST_ALIASES = {
     "Ac-Dc": "AC/DC",
     "Acdc": "AC/DC",
     "Ac/Dc": "AC/DC",
+    "AC DC": "AC/DC",
+    "Ac Dc": "AC/DC",
+    "AC-DC": "AC/DC",
+    "ACDC": "AC/DC",
     "Alice In Chains": "Alice in Chains",
     "BONES & Dylan Ross": "Bones & Dylan Ross",
     "Bbno$;Yung Gravy": "bbno$ & Yung Gravy",
@@ -150,6 +154,17 @@ ALBUM_ALIASES = {
     "boom.": "boom",
 }
 
+# Acts that write their name without capitals. An all-lower-case name is
+# otherwise taken for one typed in a hurry and given capitals.
+LOWERCASE_ACTS = {
+    "a-ha", "deadmau5", "will.i.am", "k.d. lang", "blackbear", "gnash",
+    "mxmtoon", "girl in red", "bbno$", "fun.", "half·alive",
+    "boygenius", "clipping.", "dvsn", "letlive.", "iann dior",
+    "lovelytheband", "mgk", "glaive", "ericdoa", "underscores", "brakence",
+    "aldn", "keshi",
+}
+
+
 def _collapse_spaces(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
@@ -170,6 +185,10 @@ def normalize_artist(value: Optional[str]) -> Optional[str]:
     cleaned = re.sub(r"\s+feat\.?\s+.*$", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+ft\.?\s+.*$", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+featuring\s+.*$", "", cleaned, flags=re.IGNORECASE)
+    # The older "Dr. Dre f/ Snoop Dogg" and "A w/ B".
+    cleaned = re.sub(r"\s+[fw]/\s*\S.*$", "", cleaned, flags=re.IGNORECASE)
+    # "Timbaland (feat OneRepublic)", "Eminem Feat Dido": the same without a dot.
+    cleaned = re.sub(r"\s+[\(\[](?:feat|ft|featuring)\s+[^\)\]]+[\)\]]", "", cleaned, flags=re.IGNORECASE)
 
     cleaned = cleaned.replace("_", " ")
     cleaned = cleaned.replace("&", " & ")
@@ -196,7 +215,7 @@ def normalize_artist_name(value: Optional[str]) -> Optional[str]:
     # acronym (MGMT, ABBA, KISS) and "Mgmt" is not the band. Each word gets
     # a capital first letter and nothing else: str.title() also capitalises
     # after digits and apostrophes ("d4vd" became "D4Vd", "o'neal" "O'Neal").
-    if cleaned.islower():
+    if cleaned.islower() and cleaned not in LOWERCASE_ACTS:
         cleaned = " ".join(word[:1].upper() + word[1:] for word in cleaned.split(" "))
 
     cleaned = ARTIST_ALIASES.get(cleaned, cleaned)
@@ -257,6 +276,10 @@ def normalize_title(value: Optional[str]) -> Optional[str]:
         cleaned = re.sub(pattern, " ", cleaned, flags=re.IGNORECASE)
 
     cleaned = _collapse_spaces(cleaned)
+    # "Fiesta (With Someone Feat. A Guest)" lost its guest and kept the
+    # gap: "(With Someone )". A bracket left empty goes altogether.
+    cleaned = re.sub(r"\s+([\)\]])", r"\1", cleaned)
+    cleaned = re.sub(r"\s*(?:\(\s*\)|\[\s*\])", "", cleaned).strip()
     # A title that was nothing but a credit ("feat. X") keeps its name.
     return cleaned or _collapse_spaces(value)
 

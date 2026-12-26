@@ -17,6 +17,7 @@ class AppSettingsResponse(BaseModel):
     audio_analysis_enabled: bool = True
     audio_analysis_time: Optional[str] = None
     music_data_enabled: bool = True
+    lookup_enabled: bool = False
     music_data_time: Optional[str] = None
 
 
@@ -42,4 +43,5 @@ class AppSettingsUpdate(BaseModel):
     audio_analysis_time: Optional[str] = None
     # Keep-on-None too.
     music_data_enabled: Optional[bool] = None
+    lookup_enabled: Optional[bool] = None
     music_data_time: Optional[str] = None

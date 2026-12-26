@@ -1,57 +1,421 @@
 """What a file's name and its folders say about a track.
 
-Used where the tags are silent. The names people actually use:
+Used where the tags are silent. There is no list of name patterns here: a
+name that nobody thought of is read the same way as one somebody did.
 
-    Artist - Album - 01 - Title.flac       (the library's own convention)
-    Artist - 01 - Title.flac
-    Artist - Title.flac
-    01 - Title.flac                         (a soundtrack rip in its album folder)
-    01 Title.flac, 01. Title.flac, 1-07 Title.flac
-    Title.flac
+1. The name is put the way a person would have typed it: composed
+   characters, spaces where underscores or dots stood in for them, the
+   brackets a download leaves on the end taken off.
+2. It is cut into fields wherever a separator stands between spaces (a
+   dash of any kind, "~", "|", "·"), and a number at its front, written in
+   any of the ways people write one, is set aside as a possible position.
+3. The fields are given their meaning by evidence, not by where they sit:
 
-The number is found by what it is, not by where it sits: "07 - Southern
-Messiah" is track seven, not a song by an artist called "07". Then the
-folders: Artist/Album (Year)/[Disc 2]/file is the layout nearly every
-library follows, and it is where an untagged soundtrack's artist lives.
+   * what the folders above the file name as its artist and its album;
+   * what the tags of the file say, and the tags of the files beside it;
+   * what the library already knows to be an artist;
+   * what the other names in the folder do. A field every file shares is
+     an artist or an album, never a title. A field that differs in every
+     file is a title. Numbers that run 1, 2, 3 are positions; one file
+     called "7 Rings" among files with no numbers is a song.
+
+   Each of these can settle a reading or overrule another. Only when none
+   of them speaks does the order of the fields decide, by the convention
+   "Artist - Title", and a reading that rests on that alone says so
+   (`settled` is False).
+
+A name that fits nothing comes out whole, as the title: nothing is ever
+made an artist because of where it stood in a name the reader could not
+make sense of.
+
+Then the folders. Artist/Album (Year)/[Disc 2]/file is the layout most
+libraries follow, with "Artist - Album (Year)" in one folder a close
+second; shelves ("Albums", "Jazz", "M", "2004") are stepped over, and a
+folder name is read with the same evidence where it could mean two things.
 """
 
+import math
+import os
 import re
-from dataclasses import dataclass
+import unicodedata
+from collections import Counter, OrderedDict
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Iterable, Optional, Tuple
+from urllib.parse import unquote
 
-# A track number as a name part: "7", "07", "007", "1-07" (disc-track),
-# "2.07", optionally with a trailing dot. Four digits is a year.
-_NUMBER_PART = re.compile(r"^(?:(\d{1,2})[-.])?(\d{1,3})\.?$")
+from app.services.genre_normalizer import ALIASES as _GENRE_NAMES
+from app.utils.artist_parsing import split_artist_names
+from app.utils.files import SUPPORTED_AUDIO_EXTENSIONS
 
-# A bare numbered file: "01 Title", "01. Title", "01 - Title", "01_Title",
-# "1-07 Title", "01) Title". The separator decides whether the digits are a
-# position: "7 Rings" and "22" keep their names.
-_NUMBERED_STEM = re.compile(
-    r"^(?:(\d{1,2})[-.])?(\d{1,3})(?P<sep>\.\s*|\)\s*|[-_]+\s*|\s+-\s+|\s+)(?P<title>\S.*)$"
+# --- Separators ------------------------------------------------------------------
+
+_DASHES = "-–—―‐‑−－﹣"
+# Marks that stand between the fields of a name. Not "&", "+" or "x": those
+# join two artists.
+_MARKS = _DASHES + "~〜～·•|:»>=*／"
+# Between spaces, a run of these cuts a name into fields: "A - B", "A — B",
+# "A -- B", "A ~ B", "A | B", "A · B", "A : B", "A _ B". An underscore
+# serves as the space too ("A_-_B"), and a dash needs a space on one side
+# only ("A- B", "A -B").
+_FIELD_SEPARATOR = re.compile(
+    r"[\s_]+[" + re.escape(_MARKS) + r"]{1,3}[\s_]+"
+    r"|\s+_{1,3}\s+"
+    r"|(?<=[^\s_])_{2,3}(?=[^\s_])"
+    r"|(?<=[^\s" + re.escape(_MARKS) + r"])[" + re.escape(_DASHES) + r"]{1,2}\s+(?=\S)"
+    r"|(?<=\S)\s+[" + re.escape(_DASHES) + r"]{1,2}(?=[^\s\d" + re.escape(_MARKS) + r"])"
 )
+# An underscore between two words of a name typed with spaces. Usually a
+# character a file's name may not hold ("AC_DC" for AC/DC, "Face_Off");
+# now and then what separates two fields ("Marlow Finch_Glass Harbor"),
+# which only a known name on one side can show.
+_UNDERSCORE_BETWEEN = re.compile(r"(?<=[^\s_])_(?=[^\s_])")
+# With no space either side a dash is usually part of a word ("Half-Light",
+# "Self-Esteem"), so a cut there is only believed when something else names
+# one of the halves.
+_TIGHT_DASH = re.compile(r"(?<=[^\W_])[" + re.escape(_DASHES) + r"](?=[^\W_])")
+
+# --- A number at the front of a name ---------------------------------------------
+
+# "07", "7.", "07)", "(07)", "[07]", "#07", "Track 07", and a disc with it:
+# "1-07", "2.07", "1x07", "d1t07", "CD1-07".
+_INDEX = re.compile(
+    r"""^(?:(?P<open>[\(\[\{])\s*|(?P<hash>\#)\s*)?
+        (?:
+            (?P<dprefix>(?:cd|disc|disk|d)\s?)?(?P<disc>0?[1-9]|[1-9]\d)(?P<join>[-.x]|t)(?P<dtrack>\d{1,3})
+          | (?P<word>(?:audio\s*)?(?:track|trk|titel|piste|pista|faixa)\s*[-_\#.]?\s*)?(?P<number>0\d{3}|\d{1,3})
+          | (?P<side>[A-Ha-h])(?P<sidetrack>[1-9]\d?)(?=\s*[.\-_:)]|\s|$)
+        )
+        (?(open)\s*[\)\]\}])
+        (?P<sep>\s*[.\-_:)]+\s*|\s+|$)
+        (?P<rest>.*)$""",
+    flags=re.IGNORECASE | re.VERBOSE,
+)
+# A number that is a field of its own in the middle of a name:
+# "Artist - 07 - Title", "Artist - Album - 1-07 - Title".
+_NUMBER_FIELD = re.compile(r"^(?:(?:cd|disc|disk|d)\s?)?(?:([1-9]\d?)[-.x])?(\d{1,3})\.?$", flags=re.IGNORECASE)
+
+# How sure a number is of being a position, read alone. A doubtful one
+# ("203_1999": digits all the way along) is only ever a position when the
+# rest of the folder is numbered.
+_STRONG, _MEDIUM, _WEAK, _DOUBTFUL = 3, 2, 1, 0
+
+# A number that is a whole field, for "2 - 07 - Title": the disc, then the
+# track.
+_PLAIN_NUMBER = re.compile(r"^\d{1,3}$")
+# A field that begins with a track's number: "01 Salt", "3. Salt".
+_FIELD_LED_BY_NUMBER = re.compile(r"^(0\d|\d{1,2}(?=[.)]))[.)]?\s+(\S.*)$")
+# One word of a name that is a number and nothing else: "01", "(01)", "01.".
+_NUMBER_WORD = re.compile(r"^[\(\[#]?(\d{1,3})[\)\].]?$")
+# What a second copy of a file is marked with: "Salt (2)", "Salt - Copy".
+_COPY_MARK = re.compile(
+    r"^(?P<head>.*\S)\s*(?:\(\d\)|[" + re.escape(_DASHES) + r"]\s*copy(?:\s*\(\d+\))?|\s+copy(?:\s+\d+)?)$",
+    flags=re.IGNORECASE,
+)
+# A field that names a disc: "Disc 2", "CD1".
+_DISC_FIELD = re.compile(r"^(?:disc|disk|cd)\s*[-_ ]?\s*(\d{1,2})$", flags=re.IGNORECASE)
+
+# Acts whose names begin with what looks like a padded track number. Known
+# artists, like the ones the library learns from its tags.
+_NUMBER_LED_ACTS = ("03 Greedo", "070 Shake", "007", "06 Boyz")
+
+_YEAR_TEXT = re.compile(r"^(?:19|20)\d{2}$")
+
+# Words that say which recording of a song this is. A field made of them is
+# the end of a title ("Song - Live", "Song - Radio Edit"), never an artist.
+_VERSION_WORDS = {
+    "live", "acoustic", "remix", "mix", "edit", "version", "remaster", "remastered", "demo",
+    "instrumental", "extended", "mono", "stereo", "explicit", "clean", "unplugged",
+}
+# Words that go with them: "Radio Edit", "Album Version", "2011 Remaster".
+_VERSION_HELPERS = {"radio", "single", "album", "original", "bonus", "track", "session", "the", "a", "at", "in", "from"}
+
+# --- Folders ---------------------------------------------------------------------
 
 # Folders that sit between an album and its files.
+# A count written out: "Disc One", "CD II".
+_COUNT_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12,
+    "i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10,
+}
+_COUNT_WORD = "|".join(sorted(_COUNT_WORDS, key=len, reverse=True))
+# (Only a disc is counted in words: "Volume One" and "Part Two" are what
+# records are called.)
 _DISC_FOLDER = re.compile(
     r"^(?:(?:disc|disk|cd|dvd|side|vol\.?|volume|part)\s*[-_ ]?\s*(?:\d+|[a-z])?"
+    r"|(?:disc|disk|cd)[\s_-]+(?:" + _COUNT_WORD + r")"
     r"|\d{1,2}\s*(?:vinyl|cd|disc|disk)\s*\d*)$",
     flags=re.IGNORECASE,
 )
+# "Disc 1 - LA Forum", "CD2: Live", "Disc 1 of 2", "Disc One - Morning".
+_NAMED_DISC_FOLDER = re.compile(
+    r"^(?:disc|disk|cd)(?:\s*[-_ ]?\s*(\d{1,2})|[\s_-]+(" + _COUNT_WORD + r"))\s*(?:[-–—:]\s*\S.*|\s+of\s+\d{1,2})$",
+    flags=re.IGNORECASE,
+)
+_DISC_FOLDER_NUMBER = re.compile(
+    r"^(?:(?:disc|disk|cd|dvd|vol\.?|volume|part)\s*[-_ ]?\s*(\d{1,2})|(?:disc|disk|cd)[\s_-]+(" + _COUNT_WORD + r"))$",
+    flags=re.IGNORECASE,
+)
+_DISC_FOLDER_TRAILING_NUMBER = re.compile(r"^\d{1,2}\s*(?:vinyl|cd|disc|disk)\s*(\d{1,2})$", flags=re.IGNORECASE)
 
-# Folder names nothing should be named after.
+# What a release's media are called, the way a tagger names the folders of
+# its discs: "Digital Media 03", "Enhanced CD 01", "12 Vinyl 02", "Hybrid
+# SACD 1". (Not "LP" or "Tape": "LP1" and "Tape 2" are what records are
+# called.)
+_MEDIUM_WORDS = {
+    "cd", "disc", "disk", "vinyl", "cassette", "sacd", "hdcd", "dvd", "minidisc", "dualdisc", "bluray", "digitalmedia",
+}
+_MEDIUM_HELPERS = {"enhanced", "hybrid", "shm", "audio", "video", "copy", "control", "inch", "in"}
+_MEDIUM_PHRASES = re.compile(r"\b(blu|digital)[\s_-]*(ray|media)\b")
+_INCHES = re.compile(r"^(?:7|10|12)(?:\"|''|in)?$")
+
+
+def _medium_folder_number(name: str) -> Optional[int]:
+    """The disc a folder named after its medium is, or None."""
+    lowered = _MEDIUM_PHRASES.sub(r"\1\2", name.strip().casefold().replace("”", '"').replace("″", '"'))
+    words = [word for word in re.split(r"[\s_-]+", lowered) if word]
+    if len(words) < 2 or not re.fullmatch(r"\d{1,2}", words[-1]):
+        return None
+    named = words[:-1]
+    if not any(word in _MEDIUM_WORDS for word in named):
+        return None
+    if not all(word in _MEDIUM_WORDS or word in _MEDIUM_HELPERS or _INCHES.match(word) for word in named):
+        return None
+    return int(words[-1]) or None
+
+
+# The disc at the end of an album's name: "HIStory CD1", "Double Live (Disc
+# 2)", "Physical Graffiti [CD 2]", "Album - Disc 2".
+_DISC_SUFFIX_BRACKETED = re.compile(
+    r"^(?P<head>.*\S)[\s,_-]*[\(\[]\s*(?:disc|disk|cd)"
+    r"(?:\s*[-_ ]?\s*(?P<number>\d{1,2})|[\s_-]+(?P<word>" + _COUNT_WORD + r"))"
+    r"(?:\s*(?:of|/)\s*\d{1,2})?\s*[\)\]]$",
+    flags=re.IGNORECASE,
+)
+_DISC_SUFFIX_BARE = re.compile(
+    r"^(?P<head>.*\S)(?:\s*[-,]\s*|\s+)(?:disc|disk|cd)"
+    r"(?:\s*[-_ ]?\s*(?P<number>\d{1,2})|[\s_-]+(?P<word>" + _COUNT_WORD + r"))(?:\s+of\s+\d{1,2})?$",
+    flags=re.IGNORECASE,
+)
+
+# Folder names nothing should be named after, wherever they sit.
 _GENERIC_FOLDERS = {
-    "music", "media", "audio", "library", "songs", "albums", "artists",
-    "downloads", "download", "flac", "mp3", "lossless", "volumes", "mnt",
-    "srv", "data", "home", "users", "shares", "share", "nas", "various",
+    "downloads", "download", "flac", "mp3", "lossless", "various",
     "various artists", "compilations", "soundtracks", "ost", "unknown",
+    "unknown artist", "unknown album", "new folder", "misc", "other",
+    "unsorted", "cd rip", "cd rips", "rips", "recordings", "voice memos",
+    "itunes", "itunes media", "my music", "temp", "tmp", "incoming",
+    "desktop", "documents", "va", "v.a.", "singles", "albums", "artists",
+    "untitled folder", "soundtrack", "original soundtrack", "original soundtracks",
+    "new", "sorted", "to sort", "music library", "my library", "collection",
+    "playlists", "playlist", "mixes", "favorites", "favourites", "tracks", "mp3s", "all music",
+    "music files", "my songs", "imports", "import", "backup", "backups", "old", "new music",
+    "torrents", "random", "stuff", "samplers", "sampler", "compilation",
+    # Where files were taken from or are kept until someone sorts them.
+    "youtube", "soundcloud", "bandcamp", "beatport", "yt-dlp", "youtube-dl", "ytdl", "dj pool", "crate",
+    "crates", "shared", "loose", "loose tracks", "cdrip", "cd-rip", "rip", "ripped", "non-album", "non album",
+    # Programs that fetch or keep files, and the folders they make.
+    "soulseek", "soulseek downloads", "nicotine", "limewire", "frostwire", "emule", "kazaa", "incomplete",
+    "downloaded", "zotify", "zotify music", "liked songs", "saved songs", "saved tracks", "ipod_control",
+    "ipod control",
+    # What the files are made of.
+    "ogg", "ogg vorbis", "vorbis", "wav", "m4a", "alac", "wma", "aiff",
+}
+# Names that are a folder's job description at the top of a library and a
+# record's title under an artist: Madonna's "Music" is an album.
+_GENERIC_UNLESS_UNDER_AN_ARTIST = {
+    "music", "media", "audio", "library", "songs",
+    # A program's own folder, and where it puts what it makes.
+    "audacity", "complete", "completed", "finished", "bounces", "bounce", "exports", "export", "exported",
+    "renders", "mixdowns", "output", "converted", "split", "encoded", "masters", "stems", "sessions", "projects",
+    # "Music", "Songs" and "Downloads" as other languages write them.
+    "música", "musica", "músicas", "musicas", "musique", "musik", "muziek", "muzyka", "muzika", "müzik",
+    "музыка", "музика", "音乐", "音樂", "音楽", "음악", "เพลง", "موسيقى", "מוזיקה", "संगीत",
+    "canciones", "chansons", "lieder", "canzoni", "piosenki", "şarkılar", "песни", "歌曲", "노래", "أغاني",
+    "שירים", "गाने", "descargas", "téléchargements", "telechargements", "scaricati", "transferências",
+    "pobrane", "загрузки", "下载", "下載", "ダウンロード", "다운로드", "ดาวน์โหลด", "التنزيلات", "הורדות",
+    "डाउनलोड",
+}
+# Parts of a mount path. They only ever sit above the library, so they
+# count when the caller could not say where the library begins.
+_MOUNT_FOLDERS = {"volumes", "mnt", "srv", "data", "home", "users", "shares", "share", "nas"}
+# Shelves an artist's own folder is divided into: the artist is the folder
+# above one of these, not the shelf.
+_ARTIST_SHELVES = {
+    "albums", "album", "singles", "single", "eps", "ep", "discography", "studio albums", "live albums",
+    "live", "bootlegs", "demos", "mixtapes", "compilations", "soundtracks", "other", "misc",
+    "unsorted", "loose", "non-album", "non album", "non-album tracks", "b-sides", "bsides", "rarities",
+    "unreleased", "tracks", "songs",
+}
+# The shelf a tagger keeps songs that belong to no record on, one folder
+# per artist: what stands on it is an artist's folder, wherever it is.
+_SHELVES_OF_LOOSE_SONGS = {"non-album", "non album", "non-album tracks", "nonalbum"}
+# A shelf of playlists: what stands on it is somebody's choice of songs,
+# numbered in the order they chose, and no record.
+_PLAYLIST_SHELVES = {"playlists", "playlist"}
+# The folder a player or a ripper files songs in when it knows no record
+# for them: the folder above it is the artist's, and there is no record.
+_NO_RECORD_NAMES = {"unknown album", "no album", "non-album tracks", "unknown"}
+# What a record keeps apart from its own songs, in a folder inside it.
+_PARTS_OF_A_RECORD = {
+    "bonus", "bonus tracks", "bonus track", "bonus material", "bonus songs", "extras", "extra", "demos",
+    "instrumentals", "instrumental", "remixes", "b-sides", "bsides", "b sides", "outtakes", "acapellas",
+    "alternate takes", "alternates", "live tracks",
+}
+# The folders a recorder or a player counts its files into: "FOLDER01",
+# "ZOOM0001", "F00".
+_DEVICE_COUNTER = re.compile(r"^[A-Z]{1,8}_?0\d{1,5}$")
+# What a label files a release under, standing as a field of its own in
+# front of the names: "HBR027 - Marlow Finch - Glass Harbor".
+_CATALOGUE_FIELD = re.compile(r"^[A-Za-z]{2,8}(?:[-_ ]?\d{3,6}|[-_ ]?0\d{1,5})[A-Za-z]?$")
+# A place in somebody's order: "01 - Glass Harbor", "03 Marlow Finch - Low
+# Tide".
+_ORDINAL_FIELD = re.compile(r"^\d{1,3}$")
+_ORDINAL_LEAD = re.compile(r"^(\d{1,3})[.)]?\s+(?P<rest>[^\W\d_].*)$")
+# "Finch, Marlow", "Finch, Marlow & Vale, Ada": names written for sorting.
+_SORT_NAME = re.compile(r"^[^,&]+,\s+[^,&]+(?:\s+&\s+[^,&]+,\s+[^,&]+)*$")
+# Shelves a library is divided into by the kind of release, as a ripper
+# does it: what stands on one is a record, not the shelf's.
+_RELEASE_KIND_SHELVES = {
+    "album", "albums", "ep", "eps", "single", "singles", "compilation", "compilations", "soundtrack",
+    "soundtracks", "bootleg", "bootlegs", "demo", "demos", "mixtape", "mixtapes", "studio albums",
+    "live albums", "discography", "broadcast", "spokenword", "audiobook", "interview", "remix",
+}
+# What a soundtrack is called beside the name of what it is the music of:
+# "Port Aldry - Original Motion Picture Soundtrack".
+_SOUNDTRACK_FIELD = re.compile(
+    r"^(?:the\s+)?(?:(?:complete|official|original)\s+)*"
+    r"(?:(?:motion\s+picture|television|tv|series|film|movie|video\s+game|game|broadway|london|cast)\s+)*"
+    r"(?:soundtrack|score|cast\s+recording|ost)(?:\s+(?:album|recording))?$"
+    r"|^o\.s\.t\.?$|^(?:music|songs)\s+from\s+(?:and\s+inspired\s+by\s+)?the\s+.+$",
+    flags=re.IGNORECASE,
+)
+# A shelf of compilations: what stands on it has many performers.
+_COMPILATION_SHELVES = {"compilations", "compilation", "samplers"}
+# A shelf of artists: what stands on it is an artist's folder.
+_SHELVES_OF_ARTISTS = {"artists", "artist", "bands", "interpreten", "artistes", "artistas", "by artist"}
+
+# What a folder or an album-artist tag calls a record with many performers.
+VARIOUS_ARTISTS = "Various Artists"
+_VARIOUS_NAMES = {
+    "various artists", "various artist", "various", "va", "v.a.", "v.a", "v/a",
+    "<various>", "[various artists]", "varios artistas", "vários artistas",
+    "verschiedene interpreten", "verschiedene", "artistes divers", "divers",
+    "diverse", "diversos", "aa.vv.", "artisti vari",
 }
 
-_YEAR_SUFFIX = re.compile(r"\s*[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]\s*$")
+_YEAR_SUFFIX = re.compile(r"\s*(?:[\(\[\{]\s*((?:19|20)\d{2})\s*[\)\]\}]|,\s*((?:19|20)\d{2}))\s*$")
+_YEAR_PREFIX = re.compile(
+    r"^[\(\[\{]?((?:19|20)\d{2})[\)\]\}]?"
+    r"(?:\s+[" + re.escape(_MARKS) + r"]{1,3}\s+|\.\s+|\s*_+\s*|[" + re.escape(_DASHES) + r"](?=[^\W\d_]))(?P<rest>\S.*)$"
+)
+_YEAR_PREFIX_BRACKETED = re.compile(
+    r"^[\(\[\{]((?:19|20)\d{2})(?:[-._/](?:0?[1-9]|1[0-2])(?:[-._/](?:[0-2]?\d|3[01]))?)?[\)\]\}]"
+    r"\s*(?:[" + re.escape(_MARKS) + r"_]{1,3}\s*)?(?P<rest>\S.*)$"
+)
+# "2004-05-12 - Live at the Orpheum": a recording filed by its date.
+_DATE_PREFIX = re.compile(
+    r"^((?:19|20)\d{2})[-._](?:0[1-9]|1[0-2])[-._](?:[0-2]\d|3[01])\s*(?:[" + re.escape(_MARKS) + r"_]{1,3}\s*)?(?P<rest>[^\W\d_].*)$"
+)
+# A year in brackets inside a name: "Marlow Finch (2004) Glass Harbor".
+_YEAR_INSIDE = re.compile(r"(?<=\S)\s*[\(\[\{]\s*((?:19|20)\d{2})\s*[\)\]\}]\s*(?=\S)")
+# A year between dashes with no spaces, in a name that has spaces: "Marlow
+# Finch-2004-Glass Harbor"; and at the end of one: "Glass Harbor-2004",
+# "Glass Harbor_2004".
+_TIGHT_YEAR_INSIDE = re.compile(
+    r"(?<=[^\W\d_])[" + re.escape(_DASHES) + r"]((?:19|20)\d{2})[" + re.escape(_DASHES) + r"](?=[^\W\d_])"
+)
+_TIGHT_YEAR_END = re.compile(r"^(?P<head>.*[^\W\d_])(?P<mark>[" + re.escape(_DASHES) + r"_.])((?:19|20)\d{2})$")
+# What an artist's folder is decorated with: "Marlow Finch - Discography
+# (1994-2020)", "Marlow Finch [Complete Discography]".
+_ARTIST_DECORATION = re.compile(
+    r"\s*(?:[" + re.escape(_DASHES) + r"]\s*)?[\(\[\{]?\s*(?:the\s+)?(?:complete\s+|full\s+)?"
+    r"(?:discography|discografia|diskografie|collection)\b[^/]*$",
+    flags=re.IGNORECASE,
+)
+# What a release is labelled with between dashes, in names typed without
+# spaces: "Marlow_Finch-Glass_Harbor-CD-FLAC-2004-GRP".
+_RELEASE_LABELS = {
+    "web", "cd", "cds", "cdm", "cdr", "ep", "lp", "vinyl", "tape", "flac", "mp3", "aac", "alac", "ogg", "opus",
+    "wav", "lossless", "320", "v0", "v2", "256", "192", "retail", "promo", "proper", "repack", "dvd", "sacd",
+    "24bit", "16bit", "hires", "digital", "single", "album", "advance", "bootleg",
+}
+# "2004 Low Tide Season": a year, or the start of a title ("1989 Was Loud").
+_YEAR_PREFIX_BARE = re.compile(r"^((?:19|20)\d{2})\s+(?P<rest>[^\W\d_].*)$")
+# "Low Tide Season 2004": a year, or the end of a title ("Ibiza Annual 2004").
+_YEAR_SUFFIX_BARE = re.compile(r"^(?P<rest>.*[^\W\d_].*?)\s+((?:19|20)\d{2})$")
+# "Marlow Finch 2004 Glass Harbor": a year between two names, or part of one
+# ("Summer 2004 Tour").
+_YEAR_BETWEEN_WORDS = re.compile(r"^(?P<head>.*[^\W\d_].*?)\s+((?:19|20)\d{2})\s+(?P<rest>[^\W\d_].*)$")
 _FORMAT_SUFFIX = re.compile(
     r"\s*[\(\[]\s*(?:flac|mp3|aac|alac|m4a|ogg|opus|wav|web|cd|vinyl|lossless|hi-?res"
     r"|\d{2,4}\s*(?:kbps|k|bit)|\d+\s*bit|16-?bit|24-?bit|\d+(?:\.\d+)?\s*khz)[^\)\]]*[\)\]]\s*$",
     flags=re.IGNORECASE,
 )
+
+# --- What a download leaves on a name --------------------------------------------
+
+# Matched against the whole content of one bracket: sizes, formats, sites.
+_JUNK_GROUP = re.compile(
+    r"""^(?:
+        \d{3,4}p | \d{2,3}\s*k(?:bps|b/s|bit/s)? | \d{2,3}\s*kbit
+      | (?:mp3|flac|m4a|aac|wav|ogg|opus|alac)(?:\s+\d{2,3}\s*k(?:bps)?)? | cbr | vbr
+      | free\s+(?:download|dl) | out\s+now
+      | \d{2,3}\s*bpm | q(?:10|\d) | (?:vinyl|cd|tape|web|radio)\s*rip
+      | (?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.
+        (?:com|net|org|info|biz|co|io|me|ru|cc|to|fm|tv|ws|kz|pk|in|uk|de|fr|es|it|nl|pl|br)(?:/\S*)?
+      | (?:https?://)?www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?
+    )$""",
+    flags=re.IGNORECASE | re.VERBOSE,
+)
+# Words a video or a download is labelled with and no song is called. A
+# bracket holding only these (at least one of the first set) is dropped,
+# in whatever order they come: "(Official Video)", "[Lyric Video]",
+# "(Official HD Audio)", "(Video)".
+_JUNK_WORDS = {
+    "official", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser", "clip",
+    "mv", "hd", "hq", "uhd", "4k", "8k", "2160p", "1080p", "720p", "480p",
+    "oficial", "officiel", "officielle", "offizielles", "ufficiale", "videoclip", "vidéo", "vídeo",
+    "youtube", "soundcloud", "vevo",
+}
+_JUNK_HELPERS = {"music", "the", "with", "full", "only", "new", "in", "and"}
+# Dropped from a file's name, kept in a tag: someone typed a tag. (Not
+# "Explicit", in either: it says which version a song is.)
+_JUNK_IN_NAMES_ONLY = {"youtube", "soundcloud", "vevo"}
+# Where a file was taken from, as a field of its own at either end of a
+# name: "Artist - Title - YouTube".
+_SITE_WORDS = {"youtube", "soundcloud", "vevo", "bandcamp", "spotify"}
+# A bit rate at the end of a name, in no bracket: "Artist - Title 320kbps".
+_BIT_RATE_END = re.compile(r"[\s_-]+\d{2,3}\s?k(?:bps|bit/s|b/s)$", flags=re.IGNORECASE)
+# The brackets a name is decorated with, by their opening mark.
+_BRACKETS = {"(": ")", "[": "]", "{": "}", "（": "）", "［": "］", "【": "】"}
+_OPENERS = {closer: opener for opener, closer in _BRACKETS.items()}
+# The marks a title is quoted in: "Artist「Title」", "歌手《歌名》".
+_QUOTED_TITLE = re.compile(
+    r"^(?P<head>[^「『《]*[^\s「『《])\s*[「『《](?P<title>[^」』》]+)[」』》]\s*(?P<tail>[\(\[（［][^「『《」』》]*)?$"
+)
+# The same in the quotes of Western names, which a title may also end in
+# ("Song for “Emma”"): read that way only where the head is a known artist.
+_WESTERN_QUOTED = re.compile(r"^(?P<head>[^“”„«»\"]*[^\s“”„«»\"])\s*[“„«\"](?P<title>[^“”„«»\"]+)[”“»\"]$")
+_TITLE_BY = re.compile(r"^(?P<title>.+?)\s+by\s+(?P<artist>.+)$", flags=re.IGNORECASE)
+_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+# The same id joined to the end of a name by a bare dash, as an older
+# downloader writes it: "Title (Official Video)-dQ7xLm2pK9s".
+_VIDEO_ID_END = re.compile(r"^(?P<head>.*(?:[^\W_]|[\)\]\}]))-(?P<id>[A-Za-z0-9_-]{11})$")
+_DOMAIN = r"(?:https?://)?(?:www\.)?[a-z0-9-]+\.(?:com|net|org|info|biz|co|io|me|ru|cc|to|fm|tv|ws)"
+# A site's address standing as the first or the last word of a name:
+# "tunesilo.com Marlow Finch - Salt".
+_SITE_LEAD = re.compile(r"^" + _DOMAIN + r"\s+(?:[" + re.escape(_DASHES) + r"|_]\s+)?(?=\S)", flags=re.IGNORECASE)
+_SITE_END = re.compile(r"(?<=\S)\s+(?:[" + re.escape(_DASHES) + r"|_]\s+)?" + _DOMAIN + r"$", flags=re.IGNORECASE)
+# What a site announces a song with, in front of its name: "Premiere: ".
+_LEAD_LABEL = re.compile(r"^(?:premiere|exclusive|free\s+download|out\s+now)\s*[:_|]\s*(?=\S)", flags=re.IGNORECASE)
+# A long number in front of a name: the id a shop files the track under.
+_ID_LEAD = re.compile(r"^\d{6,}[\s_]+(?=\S*[^\W\d_])")
+
+_PLAIN_WORD = re.compile(r"^(?:[A-Z]?[a-z]+|[A-Z]+)$")
+_LETTER_WORD = re.compile(r"[^\W\d_]{2,}")
 
 
 @dataclass(frozen=True)
@@ -61,6 +425,204 @@ class FilenameParts:
     title: Optional[str]
     track_number: Optional[int]
     disc_number: Optional[int]
+    year: Optional[int] = None
+    # False when which field is the artist was decided by nothing but the
+    # order they stand in.
+    settled: bool = True
+
+
+@dataclass(frozen=True)
+class FolderParts:
+    artist: Optional[str]
+    album: Optional[str]
+    year: Optional[int] = None
+    disc_number: Optional[int] = None
+    # The folders say the record has many performers ("Various Artists/…",
+    # "VA - Ibiza Annual").
+    various: bool = False
+    # The folder named as the album may be an artist's own folder instead:
+    # nothing on disk says which. Its name, for whoever can tell.
+    possible_artist: Optional[str] = None
+    # The artist is the name of a folder of its own (not half of "Artist -
+    # Album"): one act, however its name is punctuated.
+    own_folder: bool = False
+    # The folder is somebody's list of songs: its numbers are the list's.
+    playlist: bool = False
+
+
+# Characters that take no room and are in a name by accident: zero-width
+# spaces and joiners, the byte-order mark, the soft hyphen.
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
+
+
+def _nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text).translate(_INVISIBLE)
+
+
+# The characters Windows Latin-1 has where Latin-1 has none.
+_WINDOWS_BYTES = {
+    bytes([byte]).decode("cp1252"): byte for byte in range(0x80, 0xA0) if byte not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)
+}
+_MAYBE_MISREAD = re.compile(r"[\u00c2-\u00f4]")
+
+
+def _as_written(text: str) -> str:
+    """ "MaÃ±ana" as "Mañana": a name whose UTF-8 bytes some program once
+    read as Windows Latin-1, read again as it was written. Only where
+    every character of it is such a byte and the bytes are sound UTF-8,
+    which text that was read right never is."""
+    if not _MAYBE_MISREAD.search(text):
+        return text
+    raw = bytearray()
+    for char in text:
+        code = ord(char)
+        if code < 0x100:
+            raw.append(code)
+        elif char in _WINDOWS_BYTES:
+            raw.append(_WINDOWS_BYTES[char])
+        else:
+            return text
+    try:
+        mended = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return text
+    if mended == text or any(0x80 <= ord(char) < 0xA0 for char in mended):
+        return text
+    return unicodedata.normalize("NFC", mended)
+
+
+# Brackets, stops and numbers typed full-width ("０１．ＴＩＴＬＥ", "（２０１６）"):
+# what a name is structured with is read as its plain form. The name's own
+# letters stay as they were typed.
+_WIDE_MARKS = str.maketrans("（）［］｛｝．，：", "()[]{}.,:")
+_WIDE_NUMBER = re.compile(r"^[０-９]{1,4}(?=[\s.\-_)]|$)|(?<=[\(\[\{])\s*[０-９]{1,4}\s*(?=[\)\]\}])")
+# "%28Live%29": a character written the way an address writes it.
+_ADDRESS_CODE = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def _plain_marks(text: str) -> str:
+    text = text.translate(_WIDE_MARKS)
+    return _WIDE_NUMBER.sub(lambda match: unicodedata.normalize("NFKC", match.group(0)), text)
+
+
+def _name_key(text: Optional[str]) -> str:
+    return " ".join(re.sub(r"[^\w]+", " ", _nfc(text or "").casefold()).split())
+
+
+class KnownNames:
+    """Names the library knows to be artists: what its tagged files call
+    theirs. A scan starts it from the database and adds to it as it reads.
+    Names are compared without case or punctuation."""
+
+    def __init__(self, names: Iterable[str] = ()):
+        self._keys: set[str] = set()
+        self.update(names)
+
+    def add(self, name: Optional[str]) -> None:
+        key = _name_key(name)
+        if key:
+            self._keys.add(key)
+
+    def update(self, names: Iterable[str]) -> None:
+        for name in names:
+            self.add(name)
+
+    def has(self, key: str) -> bool:
+        return key in self._keys
+
+    def __contains__(self, name) -> bool:
+        return _name_key(name) in self._keys
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+
+_SEEDED_NAMES = KnownNames(_NUMBER_LED_ACTS)
+
+
+@dataclass(frozen=True)
+class FolderContext:
+    """What stands beside a file, for reading its name with: the names
+    (without extension) of the audio files in its folder, itself included,
+    and the folder's sub-folders; and what else is known about the folder.
+    Everything but `stems` is optional; a name read with less is read with
+    less to go on, not differently."""
+
+    stems: Tuple[str, ...] = ()
+    subfolders: Tuple[str, ...] = ()
+    # The artist and the album the folders above (or the tagged files in
+    # the folder, where they agree) name.
+    folder_artist: Optional[str] = None
+    folder_album: Optional[str] = None
+    # The folders say the record has many performers.
+    various: bool = False
+    # What the tags of the files in the folder say: every artist, album
+    # and title any of them carries.
+    tag_artists: Tuple[str, ...] = ()
+    tag_albums: Tuple[str, ...] = ()
+    tag_titles: Tuple[str, ...] = ()
+    # A folder's name that may be the artist's (see FolderParts).
+    possible_artist: Optional[str] = None
+    # The folder's own name, as it is written on disk.
+    folder_name: Optional[str] = None
+    # The artists the library already has.
+    known: Optional[KnownNames] = None
+    # The folders on disk around this one.
+    tree: Optional["FolderTree"] = None
+
+
+class FolderTree:
+    """Which folders stand in which, asked of the disk once per folder and
+    kept for as long as the object lives (a scan). It only ever lists."""
+
+    def __init__(self, excluded: Iterable[str] = ()):
+        self._excluded = {name.casefold() for name in excluded}
+        self._folders: dict[str, Tuple[str, ...]] = {}
+        self._songs: dict[str, bool] = {}
+        # Answers worked out from the listings, kept with them.
+        self.memo: dict = {}
+
+    def folders_in(self, folder: str) -> Tuple[str, ...]:
+        kept = self._folders.get(folder)
+        if kept is None:
+            names = []
+            songs = False
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        if entry.name.startswith(".") or entry.name.casefold() in self._excluded:
+                            continue
+                        try:
+                            if entry.is_dir():
+                                names.append(entry.name)
+                            elif not songs and os.path.splitext(entry.name)[1].lower() in SUPPORTED_AUDIO_EXTENSIONS:
+                                songs = True
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+            kept = tuple(sorted(names))
+            self._folders[folder] = kept
+            self._songs[folder] = songs
+        return kept
+
+    def holds_songs(self, folder: str) -> bool:
+        """Whether audio files lie in the folder itself."""
+        self.folders_in(folder)
+        return self._songs.get(folder, False)
+
+    def beside(self, folder: str) -> Tuple[str, ...]:
+        """The folders in the folder's parent, itself among them."""
+        parent = os.path.dirname(folder.rstrip(os.sep))
+        return self.folders_in(parent) if parent else ()
+
+
+def _count(text: Optional[str]) -> Optional[int]:
+    """A count in digits or in words ("2", "two", "II"); None for none."""
+    lowered = (text or "").strip().casefold()
+    if lowered.isdigit():
+        return int(lowered) or None
+    return _COUNT_WORDS.get(lowered)
 
 
 def _as_number(text: str) -> Optional[int]:
@@ -68,60 +630,1759 @@ def _as_number(text: str) -> Optional[int]:
     return number if number > 0 else None
 
 
-def parse_filename(file_path: str) -> FilenameParts:
-    """Everything the file's own name says. Fields it does not carry are
-    None; a title is always found (the whole stem, if nothing else)."""
-    stem = Path(file_path).stem.strip()
-    parts = [part.strip() for part in stem.split(" - ")]
-    parts = [part for part in parts if part]
+def is_various_name(name: Optional[str]) -> bool:
+    return bool(name) and " ".join(name.strip().casefold().split()) in _VARIOUS_NAMES
 
-    if len(parts) >= 2:
-        for index, part in enumerate(parts):
-            match = _NUMBER_PART.match(part)
-            if not match:
-                continue
-            disc_text, number_text = match.groups()
-            # A leading three-digit act ("112 - Cupid") is a name, not a
-            # position, unless it is zero-padded.
-            if index == 0 and len(number_text) == 3 and not number_text.startswith("0"):
-                continue
-            before = parts[:index]
-            after = parts[index + 1:]
-            if not after:
-                # "Artist - Title - 07": the number is part of the title.
-                continue
-            artist = before[0] if before else None
-            album = " - ".join(before[1:]) if len(before) >= 2 else None
-            return FilenameParts(
-                artist=artist,
-                album=album,
-                title=" - ".join(after),
-                track_number=_as_number(number_text),
-                disc_number=_as_number(disc_text) if disc_text else None,
+
+def _is_video_id(text: str) -> bool:
+    """The eleven characters a video site appends: letters, digits, "-" and
+    "_" mixed, not an eleven-letter word like "Alternative"."""
+    return bool(_VIDEO_ID.match(text)) and not _PLAIN_WORD.match(text)
+
+
+def _is_junk_bracket(content: str, tagged: bool = False) -> bool:
+    """Whether a bracket holds only what a download or a video is labelled
+    with: "Official Video", "Lyrics", "HQ", "320 kbps", a site's address.
+    `tagged` is for text that came from a tag."""
+    text = content.strip()
+    if not text:
+        return False
+    if _JUNK_GROUP.match(text):
+        return True
+    junk = _JUNK_WORDS - _JUNK_IN_NAMES_ONLY if tagged else _JUNK_WORDS
+    words = [word for word in re.split(r"[^\w]+", text.casefold()) if word]
+    if not words or not any(word in junk for word in words):
+        return False
+    return all(word in junk or word in _JUNK_HELPERS for word in words)
+
+
+def _trailing_bracket(text: str) -> Optional[Tuple[str, str, str]]:
+    """(what stands before it, its content, its opening mark) for a name
+    that ends in a bracket of any kind, with something before it."""
+    if not text or text[-1] not in _OPENERS:
+        return None
+    closer = text[-1]
+    opener = _OPENERS[closer]
+    start = text.rfind(opener)
+    if start <= 0:
+        return None
+    content = text[start + 1 : -1]
+    head = text[:start].rstrip()
+    if not head or closer in content:
+        return None
+    return head, content, opener
+
+
+def _leading_bracket(text: str) -> Optional[Tuple[str, str, str]]:
+    """(its content, what stands after it, its opening mark) for a name
+    that begins with a bracket of any kind, with something after it."""
+    if not text or text[0] not in _BRACKETS:
+        return None
+    opener = text[0]
+    end = text.find(_BRACKETS[opener])
+    if end <= 0:
+        return None
+    content = text[1:end]
+    tail = text[end + 1 :].lstrip()
+    tail = re.sub(r"^[-_]\s*", "", tail)
+    if not tail or opener in content:
+        return None
+    return content, tail, opener
+
+
+def strip_name_junk(text: str, tagged: bool = False) -> str:
+    """A name without the brackets a download leaves on it.
+
+    Only whole brackets, of any kind, and only what is never part of a
+    title: "(2004 Remaster)", "(Live at Knebworth)" and "(feat. X)" stay.
+    `tagged` is for a title that came from a tag, where less is dropped.
+    """
+    cleaned = text.strip()
+
+    if not tagged:
+        cleaned = _SITE_LEAD.sub("", cleaned).strip() or cleaned
+        cleaned = _SITE_END.sub("", cleaned).strip() or cleaned
+        cleaned = _ID_LEAD.sub("", cleaned).strip() or cleaned
+        cleaned = _LEAD_LABEL.sub("", cleaned).strip() or cleaned
+        ended = _VIDEO_ID_END.match(cleaned)
+        if ended and _is_video_id(ended.group("id")):
+            code = ended.group("id")
+            # After a bracket nothing else stands there; after a word, only
+            # what no word looks like: a digit, a capital and a small letter.
+            mixed = bool(re.search(r"\d", code) and re.search(r"[A-Z]", code) and re.search(r"[a-z]", code))
+            if ended.group("head")[-1] in _OPENERS or mixed:
+                cleaned = ended.group("head").strip()
+
+    for _ in range(4):
+        found = _leading_bracket(cleaned)
+        if not found or not _is_junk_bracket(found[0].strip(), tagged):
+            break
+        cleaned = found[1].strip()
+
+    for _ in range(6):
+        found = _trailing_bracket(cleaned)
+        if not found:
+            break
+        head, content, opener = found
+        content = content.strip()
+        junk = _is_junk_bracket(content, tagged)
+        if not junk and opener != "(" and _is_video_id(content):
+            junk = True
+        if not junk:
+            break
+        cleaned = head.strip()
+
+    if not tagged:
+        cleaned = _BIT_RATE_END.sub("", cleaned).strip() or cleaned
+    return cleaned or text.strip()
+
+
+def _stand_in(text: str) -> str:
+    """What stands in for the spaces of a name typed without any: "%20",
+    or whichever of "_", "+" and "." it has most of; "" when none."""
+    if "%20" in text:
+        return "%20"
+    mark = max("_+.", key=text.count)
+    return mark if text.count(mark) else ""
+
+
+def _respaced(text: str, always: bool = False) -> str:
+    """A name typed with no spaces, with its spaces back: whatever stood in
+    for them (underscores, dots, plus signs, "%20"). Only when that leaves
+    at least two words (unless `always`); a name like "rec_2021-03-04" or
+    "A.M." is what it is."""
+    mark = _stand_in(text)
+    if not mark:
+        return text
+    spaced = text
+    if mark == "_":
+        spaced = re.sub(r"_{2,}", " - ", spaced)
+    spaced = " ".join(spaced.replace(mark, " ").split())
+    return spaced if always or len(_LETTER_WORD.findall(spaced)) >= 2 else text
+
+
+def _tight_dashes(stem: str) -> int:
+    """How many dashes a name typed without spaces has between its words:
+    "01-marlow_finch-glass_harbor" has two. They may be what separates its
+    fields; the folder says (see `_dash_fields`)."""
+    text = _nfc(stem).strip()
+    if not text or re.search(r"\s", text) or "%20" in text:
+        return 0
+    parts = _TIGHT_DASH.sub("\x00", text).split("\x00")
+    # "1-800-273-8255", "rec_2021-03-04": numbers joined by dashes are a
+    # number or a date. Only what leads the name may be a bare number.
+    if any(not _LETTER_WORD.search(part) for part in parts[1:]):
+        return 0
+    # A name that has separators already ("Half-Light_Society_-_Salt") has
+    # its dash in a word.
+    if _FIELD_SEPARATOR.search(_respaced(text, always=True)):
+        return 0
+    return len(parts) - 1
+
+
+def _dash_fields(stems: Iterable[str]) -> int:
+    """How many of the tight dashes in a folder's names stand between
+    fields. In a name with no spaces a dash is a separator when the names
+    beside it are built the same way (at least three of them, half the
+    folder, the same number of dashes), or when the name has two or more
+    ("01-artist_name-song_title"); one dash in one name is a hyphen."""
+    stems = list(stems)
+    counts = [_tight_dashes(stem) for stem in stems]
+    dashed = [count for count in counts if count]
+    if not dashed:
+        return 0
+    if len(counts) >= 3 and len(dashed) * 2 >= len(counts):
+        return Counter(dashed).most_common(1)[0][0]
+    if len(counts) < 3:
+        return min(dashed) if min(dashed) >= 2 else 0
+    return 0
+
+
+def _spaced_dashes(tidied: list[str]) -> bool:
+    """Whether the one tight dash in a folder's names stands between two
+    fields, for names typed with spaces ("Marlow Finch-Glass Harbor"). A
+    dash like that is a hyphen in most names, so it takes more to say so:
+    at least four names with exactly one and no other separator, and they
+    are most of the folder."""
+    if len(tidied) < 4:
+        return False
+    dashed = [text for text in tidied if _has_one_spaced_dash(text)]
+    return len(dashed) >= 4 and len(dashed) * 5 >= len(tidied) * 3
+
+
+# A dash between two letters, no space either side.
+_LETTER_DASH = re.compile(r"(?<=[^\W\d_])[" + re.escape(_DASHES) + r"](?=[^\W\d_])")
+
+
+def _has_one_spaced_dash(text: str) -> bool:
+    return bool(re.search(r"\s", text)) and len(_LETTER_DASH.findall(text)) == 1 and not _FIELD_SEPARATOR.search(text)
+
+
+def _tidy_stem(stem: str, dashes: int = 0) -> str:
+    """The name as a person would have typed it: composed, spaced, the
+    download brackets gone. `dashes` is how many of its tight dashes the
+    folder says are separators."""
+    text = _plain_marks(_as_written(_nfc(stem).strip()))
+    if text and not re.search(r"\s", text) and _ADDRESS_CODE.search(text):
+        # A name saved as its address was written: "Low%20Tide%20%28Live%29".
+        decoded = unquote(text)
+        if decoded and "\ufffd" not in decoded and "/" not in decoded:
+            text = decoded.strip()
+    if text and not re.search(r"\s", text):
+        if dashes and _tight_dashes(text) == dashes:
+            # (A name with more dashes than the names beside it has one in
+            # a word, and nothing says which: it is left whole.)
+            parts = _TIGHT_DASH.sub("\x00", text, count=dashes).split("\x00")
+            spaced = [" ".join(part.replace(_stand_in(text), " ").split()) if _stand_in(text) else part for part in parts]
+            text = " - ".join(part for part in spaced if part)
+        else:
+            text = _respaced(text)
+    text = " ".join(text.split())
+    quoted = _QUOTED_TITLE.match(text)
+    if quoted and quoted.group("head").rstrip(_EDGE_MARKS):
+        # (A mark may stand before the quote, "歌手 -《歌名》", and a
+        # bracket after it, "歌手《歌名》(Live)".)
+        title = f"{quoted.group('title').strip()} {(quoted.group('tail') or '').strip()}".strip()
+        text = f"{quoted.group('head').rstrip(_EDGE_MARKS)} - {title}"
+    return strip_name_junk(text).strip()
+
+
+def _capitalise_words(text: Optional[str]) -> Optional[str]:
+    if not text:
+        return text
+    return " ".join(word[:1].upper() + word[1:] for word in text.split(" "))
+
+
+def _is_all_lower(text: str) -> bool:
+    letters = [char for char in text if char.isalpha()]
+    return bool(letters) and not any(char.isupper() for char in letters)
+
+
+def _is_version_text(text: str) -> bool:
+    """"Live", "Radio Edit", "2011 Remaster": which recording, not a name."""
+    words = [word for word in re.split(r"[^\w]+", text.casefold()) if word]
+    if not any(word in _VERSION_WORDS for word in words):
+        return False
+    return all(word in _VERSION_WORDS or word in _VERSION_HELPERS or word.isdigit() for word in words)
+
+
+# --- 2. Cutting a name ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Index:
+    """A number that may be a position."""
+
+    track: int
+    disc: Optional[int]
+    strength: int
+    # An unpadded three-digit number: maybe a disc and a track run together.
+    hundreds: bool = False
+    padded_hundreds: bool = False
+    # "B2": the side of a record and the track on it.
+    side: str = ""
+    # For a disc and a track ("01-22"): the same text read as a number and
+    # a name that begins with one, (number, the rest, how sure).
+    plain: Optional[Tuple[int, str, int]] = None
+
+
+@dataclass(frozen=True)
+class _Cut:
+    """A name cut into fields, with the numbers that may be positions."""
+
+    stem: str
+    fields: Tuple[str, ...]
+    # A number leading the name, and what is left of the first field
+    # without it ("" when the number was the whole field).
+    lead: Optional[_Index] = None
+    lead_rest: str = ""
+    # A number that is a field of its own further in, and where.
+    inner: Optional[_Index] = None
+    inner_at: int = 0
+    # Every field that could be that number, as (where, the number, as
+    # written): "Artist - 21 - 03 - Title" has two, and one is the record.
+    inners: Tuple[Tuple[int, _Index, str], ...] = ()
+    # "Disc 2 - 07 - Title": the disc, named in a field of its own.
+    disc: Optional[int] = None
+    # A number that is the last field: "Artist - Title - 07".
+    tail: Optional[int] = None
+
+
+def _leading_index(field: str, more_fields: bool) -> Tuple[Optional[_Index], str]:
+    match = _INDEX.match(field)
+    if not match:
+        return None, ""
+    rest = match.group("rest").strip()
+    separator = match.group("sep")
+    # "1-800-273-8255", "07-04-2021": digits all the way along are a name
+    # or a date, not a position and a title, unless the folder says so.
+    doubtful = rest[:1].isdigit() and not re.search(r"\s", separator)
+    bracketed = bool(match.group("open")) or bool(match.group("hash"))
+    punctuated = bool(separator.strip())
+
+    if match.group("side"):
+        # Only ever a position when the whole folder is numbered by side.
+        number = _as_number(match.group("sidetrack"))
+        if not number or doubtful:
+            return None, ""
+        return _Index(number, None, _DOUBTFUL, side=match.group("side").upper()), rest
+
+    if match.group("dtrack"):
+        if match.group("join").lower() == "t" and not match.group("dprefix"):
+            return None, ""
+        track = _as_number(match.group("dtrack"))
+        disc = _as_number(match.group("disc"))
+        if not track or not disc:
+            return None, ""
+        sure = bool(match.group("dprefix")) or match.group("dtrack").startswith("0")
+        plain = None
+        if not match.group("dprefix") and not match.group("open") and not match.group("hash"):
+            padded = match.group("disc").startswith("0")
+            plain = (
+                disc,
+                (match.group("dtrack") + separator + match.group("rest")).strip(),
+                _STRONG if padded else _MEDIUM,
             )
+        if doubtful or len(match.group("dtrack")) == 1 or (not rest and not more_fields):
+            # "1-7 Title", "01-22": as easily something else.
+            return _Index(track, disc, _DOUBTFUL, plain=plain), rest
+        return _Index(track, disc, _STRONG if sure else _MEDIUM, plain=plain), rest
 
-    if len(parts) >= 4:
-        return FilenameParts(parts[0], parts[1], parts[-1], None, None)
+    text = match.group("number")
+    track = _as_number(text)
+    if not track:
+        return None, ""
+    padded = text.startswith("0") and len(text) >= 2
+    if len(text) == 4 and not doubtful:
+        return _Index(track, None, _STRONG), rest
+    if len(text) == 3 and not padded:
+        return _Index(track, None, _DOUBTFUL if doubtful else _WEAK, hundreds=True), rest
+    if doubtful:
+        return _Index(track, None, _DOUBTFUL, padded_hundreds=padded and len(text) == 3), rest
+    if padded or match.group("word"):
+        strength = _STRONG
+    elif bracketed or punctuated or (not rest and more_fields):
+        # "7. Title", "(7) Title", "7 - Title": written as a list is.
+        strength = _MEDIUM
+    else:
+        # "7 Rings", "22": a number and a name, or a name.
+        strength = _WEAK
+    return _Index(track, None, strength, padded_hundreds=padded and len(text) == 3), rest
 
-    if len(parts) >= 2:
-        return FilenameParts(parts[0], None, parts[-1], None, None)
 
-    numbered = _NUMBERED_STEM.match(stem)
-    if numbered:
-        disc_text, number_text, separator, title = numbered.group(1, 2, "sep", "title")
-        # Only a position that reads as one: zero-padded, or followed by a
-        # separator that is not just a space ("7 Rings" is a song).
-        padded = number_text.startswith("0") and len(number_text) >= 2
-        separated = not separator.isspace()
-        return FilenameParts(
-            artist=None,
-            album=None,
-            title=title.strip() if (padded or separated) else stem,
-            track_number=_as_number(number_text) if len(number_text) <= 3 else None,
-            disc_number=_as_number(disc_text) if disc_text else None,
+def _is_label_field(field: str) -> bool:
+    """A field that is a download's label and no part of a name: a site's
+    address, a bit rate, "Official Video". One word alone is not enough
+    ("Video" is a song)."""
+    text = field.strip()
+    if _JUNK_GROUP.match(text):
+        return True
+    return len(text.split()) >= 2 and _is_junk_bracket(text)
+
+
+# The key and the tempo a DJ's tool writes on a name: "8A", "124".
+_KEY_FIELD = re.compile(r"^(?:1[0-2]|0?[1-9])[ABab]$")
+_TEMPO_FIELD = re.compile(r"^(\d{2,3})(?:\s*bpm)?$", flags=re.IGNORECASE)
+
+
+def _without_key_and_tempo(fields: tuple) -> tuple:
+    """"8A - 124 - Artist - Title", "Artist - Title - 124 - 8A": a key and a
+    tempo together at one end of a name are neither a position nor a name.
+    Only as a pair, and only with two fields left."""
+    if len(fields) < 4:
+        return fields
+    for pair, rest in ((fields[:2], fields[2:]), (fields[-2:], fields[:-2])):
+        keys = [field for field in pair if _KEY_FIELD.match(field)]
+        tempos = [field for field in pair if _TEMPO_FIELD.match(field) and 50 <= int(_TEMPO_FIELD.match(field).group(1)) <= 220]
+        if len(keys) == 1 and len(tempos) == 1:
+            return rest
+    return fields
+
+
+def _whole_brackets(fields: Tuple[str, ...]) -> Tuple[str, ...]:
+    """ "Salt (rehearsal take - with count-in)" is one field: a separator
+    inside a bracket separates nothing. Fields are put back together where
+    one opens a bracket and the next, or the one after, closes it."""
+    if len(fields) < 2:
+        return fields
+    joined: list[str] = []
+    position = 0
+    while position < len(fields):
+        field = fields[position]
+        opened = _left_open(field)
+        end = position
+        if opened:
+            for ahead in (position + 1, position + 2):
+                if ahead >= len(fields):
+                    break
+                opened = _left_open(fields[ahead], opened)
+                if not opened:
+                    end = ahead
+                    break
+                if opened is None:
+                    break
+        joined.append(" - ".join(fields[position : end + 1]))
+        position = end + 1
+    return tuple(joined)
+
+
+def _left_open(text: str, already: Optional[str] = "") -> Optional[str]:
+    """The brackets `text` leaves open, after those `already` open: "" when
+    every one is closed, None when it closes one that was never opened."""
+    stack = list(already or "")
+    for char in text:
+        if char in _BRACKETS:
+            stack.append(char)
+        elif char in _OPENERS:
+            if not stack or stack[-1] != _OPENERS[char]:
+                return None
+            stack.pop()
+    return "".join(stack)
+
+
+def _cut(stem: str) -> _Cut:
+    fields = _whole_brackets(tuple(part.strip() for part in _FIELD_SEPARATOR.split(stem) if part.strip()))
+    fields = _without_key_and_tempo(fields)
+    if len(fields) >= 2 and fields[0] == "NA":
+        # What a downloader writes where it was told nothing: no artist.
+        fields = fields[1:]
+    if len(fields) >= 3:
+        # "www.site.com - Artist - Title", "Artist - Title - Official Video",
+        # "Artist - Title - YouTube".
+        last = len(fields) - 1
+        kept = tuple(
+            field
+            for position, field in enumerate(fields)
+            if not _is_label_field(field) and not (position in (0, last) and field.casefold() in _SITE_WORDS)
+        )
+        if len(kept) >= 2:
+            fields = kept
+    elif len(fields) == 2 and (_JUNK_GROUP.match(fields[1]) or fields[1].casefold() in _SITE_WORDS):
+        fields = fields[:1]
+    elif len(fields) == 2 and _JUNK_GROUP.match(fields[0]):
+        fields = fields[1:]
+    if not fields:
+        return _Cut(stem=stem, fields=(stem,) if stem else ())
+    disc = None
+    if len(fields) >= 2:
+        named = _DISC_FIELD.match(fields[0])
+        if named and int(named.group(1)) > 0:
+            disc = int(named.group(1))
+            fields = fields[1:]
+    tail = None
+    if len(fields) >= 2 and _PLAIN_NUMBER.match(fields[-1]):
+        tail = _as_number(fields[-1])
+    lead, rest = _leading_index(fields[0], len(fields) > 1)
+    if lead is None and len(fields) >= 2:
+        # "Marlow Finch - 01 Salt", "Marlow Finch - Glass Harbor - 03. Salt":
+        # the number leads the last field. Only one written the way a
+        # track's is; "Artist - 99 Problems" is a title.
+        led = _FIELD_LED_BY_NUMBER.match(fields[-1])
+        if led and _as_number(led.group(1)):
+            fields = fields[:-1] + (led.group(1), led.group(2).strip())
+    inner = None
+    inner_at = 0
+    # Not the first field (that is the lead) and not the last: "Artist -
+    # Title - 07" ends in a title.
+    inners = []
+    for position in range(1, len(fields) - 1):
+        match = _NUMBER_FIELD.match(fields[position])
+        if not match:
+            continue
+        track = _as_number(match.group(2))
+        if track or set(match.group(2)) == {"0"}:
+            # ("00" is a number too: the track before the first.)
+            found = _Index(track or 0, _as_number(match.group(1)) if match.group(1) else None, _STRONG)
+            inners.append((position, found, fields[position]))
+    if inners:
+        # More than one: a record can be called "21" or "10-10". The one
+        # written the way a track's number is, else the one nearest the
+        # title. (The folder may say otherwise: see `_tracks_that_vary`.)
+        padded = [entry for entry in inners if re.fullmatch(r"0\d+\.?", entry[2])]
+        inner_at, inner, _text = (padded or inners)[-1]
+    return _Cut(
+        stem=stem, fields=fields, lead=lead, lead_rest=rest, inner=inner, inner_at=inner_at, disc=disc, tail=tail,
+        inners=tuple(inners),
+    )
+
+
+@dataclass(frozen=True)
+class _Numbering:
+    """How the numbers that lead a folder's names are to be taken."""
+
+    # "all": they run like positions, so every one is. "strong": most files
+    # have none, so only one that could be nothing else. "plain": each on
+    # its own strength.
+    mode: str = "plain"
+    # 101, 102 … 201: the first digit is the disc.
+    hundreds: bool = False
+    # "A1", "A2", "B1": (side, number) -> the position on the record.
+    sides: Optional[dict] = None
+    # "2 - 07 - Title": the number in front is the disc.
+    disc_field: bool = False
+    # The folder's names end in their number: "Artist - Title - 07".
+    tails: bool = False
+    # Files are numbered "001", "002": three digits wide, so "100" is the
+    # hundredth and not a disc and a track.
+    wide: bool = False
+
+
+def _sides(cuts: list[_Cut]) -> Optional[dict]:
+    """The positions of a folder numbered the way a record's sleeve is:
+    A1, A2, B1 … At least three files, nearly all of them so numbered, no
+    number twice, and a side A that begins at one."""
+    sided = [cut.lead for cut in cuts if cut.lead is not None and cut.lead.side]
+    if len(cuts) < 2 or len(sided) * 5 < len(cuts) * 4:
+        return None
+    if len(cuts) < 3 and (len(sided) != len(cuts) or {lead.side for lead in sided} != {"A", "B"}):
+        # Two files: only a single's two sides, "A1" and "B1".
+        return None
+    places = sorted({(lead.side, lead.track) for lead in sided})
+    if len(places) != len(sided) or places[0] != ("A", 1):
+        return None
+    return {place: position + 1 for position, place in enumerate(places)}
+
+
+def _disc_fields(cuts: list[_Cut]) -> bool:
+    """Whether the folder's names read "disc - track - title": at least two
+    files lead with a bare number, and nearly all of those follow it with
+    another."""
+    led = [cut for cut in cuts if cut.lead is not None and not cut.lead_rest and len(cut.fields) >= 3 and not cut.lead.side]
+    if len(led) < 2 or len(led) * 2 < len(cuts):
+        return False
+    paired = [cut for cut in led if _PLAIN_NUMBER.match(cut.fields[1])]
+    if len(paired) * 5 < len(led) * 4:
+        return False
+    # The number in front repeats (it is the disc); the one behind does not.
+    return len({(cut.lead.track, int(cut.fields[1])) for cut in paired}) == len(paired) and (
+        len({cut.lead.track for cut in paired}) < len(paired) or len(paired) == 1
+    )
+
+
+def _tails(cuts: list[_Cut]) -> bool:
+    """Whether the folder's names end in their number: at least three
+    files, nearly all ending in a number, no number twice, beginning at one
+    or two, and no numbers in front."""
+    if len(cuts) < 3 or any(cut.lead is not None and cut.lead.strength >= _MEDIUM for cut in cuts):
+        return False
+    tails = [cut.tail for cut in cuts if cut.tail is not None]
+    if len(tails) * 5 < len(cuts) * 4 or len(set(tails)) != len(tails):
+        return False
+    return min(tails) <= 2 and max(tails) <= len(cuts) + 3
+
+
+def _without_false_discs(cuts: list[_Cut]) -> list[_Cut]:
+    """The cuts, with a number that looks like a disc and a track ("02-7",
+    "04-22") read as a number and a name where that is what the folder's
+    numbers are: at most half of them look that way, the rest are plain."""
+    leads = [cut.lead for cut in cuts if cut.lead is not None and not cut.lead.side]
+    paired = [lead for lead in leads if lead.disc is not None and lead.plain is not None]
+    if not paired or len(paired) * 2 > len(leads) or len(leads) < 3:
+        return cuts
+    adjusted = []
+    for cut in cuts:
+        lead = cut.lead
+        if lead is not None and lead.disc is not None and lead.plain is not None:
+            number, rest, strength = lead.plain
+            cut = replace(cut, lead=_Index(number, None, strength), lead_rest=rest)
+        adjusted.append(cut)
+    return adjusted
+
+
+def _inner_at(cut: _Cut, place: int) -> int:
+    return next(entry[1].track for entry in cut.inners if entry[0] == place)
+
+
+def _counts_up(numbers: list[int]) -> bool:
+    """Whether a folder's numbers look like positions on a record: no two
+    alike, starting at the beginning, with no more gaps than files."""
+    return len(set(numbers)) == len(numbers) and min(numbers) <= 2 and max(numbers) <= len(numbers) * 2 + 1
+
+
+def _tracks_that_vary(cuts: list[_Cut]) -> list[_Cut]:
+    """Names with two numbers that could be the track's ("Artist - 9 - 10 -
+    Title"): across a folder, the one that changes from file to file is the
+    track, and the one every file shares is part of a name."""
+    groups: dict[tuple, list[int]] = {}
+    for index, cut in enumerate(cuts):
+        if len(cut.inners) >= 2:
+            groups.setdefault((len(cut.fields), tuple(entry[0] for entry in cut.inners)), []).append(index)
+    settled = list(cuts)
+    for (_columns, places), members in groups.items():
+        if len(members) < 3:
+            continue
+        spread = {
+            place: len({next(entry[2] for entry in cuts[index].inners if entry[0] == place) for index in members})
+            for place in places
+        }
+        most = max(spread.values())
+        best = [place for place in places if spread[place] == most]
+        if len(best) > 1:
+            # Both change ("1 - 7", "2 - 22", "3 - 99"): the one that
+            # counts up from the start is the track; the other is a title.
+            best = [place for place in best if _counts_up([_inner_at(cuts[index], place) for index in members])]
+        if len(best) != 1:
+            continue
+        for index in members:
+            if cuts[index].inner_at != best[0]:
+                found = next(entry for entry in cuts[index].inners if entry[0] == best[0])
+                settled[index] = replace(cuts[index], inner=found[1], inner_at=found[0])
+    return settled
+
+
+def _numbering(cuts: list[_Cut]) -> _Numbering:
+    numbering = _numbering_of(cuts)
+    if sum(1 for cut in cuts if cut.lead is not None and cut.lead.padded_hundreds) >= 2:
+        numbering = replace(numbering, wide=True)
+    if numbering.mode != "all" and not numbering.sides and _tails(cuts):
+        return replace(numbering, tails=True)
+    return numbering
+
+
+def _numbering_of(cuts: list[_Cut]) -> _Numbering:
+    total = len(cuts)
+    sides = _sides(cuts)
+    if sides:
+        return _Numbering(mode="all", sides=sides)
+    disc_field = _disc_fields(cuts)
+    leads = [cut.lead for cut in cuts if cut.lead is not None and not cut.lead.side]
+    if total == 2 and len(leads) == 2 and {lead.track for lead in leads} == {1, 2} and not any(lead.disc for lead in leads):
+        # A single and its other side.
+        return _Numbering(mode="all", disc_field=disc_field)
+    if total < 3 or not leads:
+        return _Numbering(hundreds=_hundreds(cuts), disc_field=disc_field)
+    share = len(leads) / total
+    if share < 0.5:
+        return _Numbering(mode="strong", disc_field=disc_field)
+    hundreds = _hundreds(cuts)
+    if disc_field:
+        return _Numbering(mode="all", hundreds=False, disc_field=True)
+    if share >= 0.8:
+        tracks = [(lead.disc or 0, lead.track) for lead in leads]
+        if hundreds:
+            tracks = [(track // 100, track % 100) if lead.hundreds else (disc, track) for lead, (disc, track) in zip(leads, tracks)]
+        distinct = len(set(tracks))
+        numbers = [track for _disc, track in tracks]
+        plain = sum(1 for lead in leads if lead.strength > _DOUBTFUL or (lead.hundreds and hundreds))
+        if (
+            distinct >= 0.8 * len(tracks)
+            and min(numbers) <= 2
+            and max(numbers) <= len(tracks) + 3
+            and plain * 2 >= len(leads)
+        ):
+            return _Numbering(mode="all", hundreds=hundreds)
+        if (
+            len(leads) == total
+            and total >= 4
+            and not hundreds
+            and not any(lead.disc for lead in leads)
+            and distinct == len(tracks)
+            and max(numbers) - min(numbers) + 1 == len(tracks)
+            and plain * 2 >= len(leads)
+        ):
+            # "8 …", "9 …", "10 …", "11 …": every file numbered, a run with
+            # no gap in it. Part of a record, wherever the rest of it is.
+            return _Numbering(mode="all")
+    return _Numbering(mode="plain", hundreds=hundreds)
+
+
+def _hundreds(cuts: list[_Cut]) -> bool:
+    """Whether the folder's files are numbered 101, 102 … 201: the first
+    digit the disc. True when at least two files lead with different
+    three-digit numbers, each a possible disc and track with a track one
+    among them, no file is numbered 001, and such files are most of the
+    folder. (Two singles by 112 and 311 in one folder are not a set.)"""
+    if len(cuts) < 2:
+        return False
+    numbers = set()
+    for cut in cuts:
+        if cut.lead is None:
+            continue
+        if cut.lead.padded_hundreds:
+            return False
+        if cut.lead.hundreds:
+            numbers.add(cut.lead.track)
+    if len(numbers) < 2 or len(numbers) * 2 < len(cuts):
+        return False
+    if not all(1 <= number % 100 <= 99 for number in numbers):
+        return False
+    return any(number % 100 == 1 for number in numbers)
+
+
+@dataclass(frozen=True)
+class _Name:
+    """A name with its number settled: the text fields that are left, how
+    many of them stood in front of a number in the middle, and the number."""
+
+    stem: str
+    fields: Tuple[str, ...]
+    heads: int = 0
+    track: Optional[int] = None
+    disc: Optional[int] = None
+    # The name was nothing but its number ("05", "Track 05").
+    bare: bool = False
+
+
+def _settle_number(cut: _Cut, numbering: _Numbering, is_name: Callable[[str], bool]) -> _Name:
+    fields = list(cut.fields)
+    lead = cut.lead
+    rest_text = cut.lead_rest
+    if numbering.tails and cut.tail is not None:
+        return _Name(stem=cut.stem, fields=tuple(fields[:-1]), track=cut.tail, disc=cut.disc)
+    if lead is not None and lead.side:
+        place = numbering.sides.get((lead.side, lead.track)) if numbering.sides else None
+        if place is None:
+            lead = None
+        else:
+            lead = _Index(place, None, _STRONG)
+    if lead is not None and numbering.disc_field and not cut.lead_rest and len(fields) >= 3 and _PLAIN_NUMBER.match(fields[1]):
+        track = _as_number(fields[1])
+        if track:
+            return _Name(stem=cut.stem, fields=tuple(fields[2:]), track=track, disc=lead.track)
+    if lead is not None:
+        if numbering.mode == "all":
+            taken = True
+        elif is_name(_name_key(fields[0])):
+            # "50 Cent", "070 Shake": the folders, the tags or the library
+            # know the whole field as an artist.
+            taken = False
+        elif lead.hundreds:
+            taken = numbering.hundreds or numbering.wide
+        elif numbering.mode == "strong":
+            taken = lead.strength >= _STRONG
+        elif lead.strength == _WEAK and rest_text and len(fields) >= 2 and is_name(_name_key(rest_text)):
+            # "3 Marlow Finch - Salt", where Marlow Finch is known.
+            taken = True
+        else:
+            taken = lead.strength >= _MEDIUM
+            if not taken and lead.strength == _WEAK and rest_text and len(fields) == 1:
+                # "7 Rings", with no folder to say which it is: the name is
+                # kept whole and the number kept too. Either is right for
+                # one of the two things it can be, and neither does harm.
+                return _Name(stem=cut.stem, fields=tuple(fields), track=lead.track)
+        if taken:
+            track, disc = lead.track, lead.disc
+            if lead.hundreds and numbering.hundreds:
+                track, disc = lead.track % 100, lead.track // 100
+            disc = disc or cut.disc
+            if rest_text:
+                fields[0] = rest_text
+            else:
+                fields = fields[1:]
+            if not fields:
+                return _Name(stem=cut.stem, fields=(cut.stem,), track=track, disc=disc, bare=True)
+            return _Name(stem=cut.stem, fields=tuple(fields), track=track, disc=disc)
+    if cut.inner is not None:
+        position = cut.inner_at
+        rest = fields[:position] + fields[position + 1:]
+        return _Name(
+            stem=cut.stem, fields=tuple(rest), heads=position, track=cut.inner.track, disc=cut.inner.disc or cut.disc
+        )
+    return _Name(stem=cut.stem, fields=tuple(fields), disc=cut.disc)
+
+
+# --- 3. What each field is --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Evidence:
+    """What is known about a folder from outside its names."""
+
+    artists: frozenset = frozenset()
+    albums: frozenset = frozenset()
+    titles: frozenset = frozenset()
+    known: Optional[KnownNames] = None
+    # The artists the tags of the folder's files name (not its folders).
+    tagged: frozenset = frozenset()
+    # The albums without what stands in brackets at their end.
+    album_cores: frozenset = frozenset()
+    # The folder's own name, when it may be an artist's (see FolderParts).
+    possible: str = ""
+    # Something other than the names says who the artist is.
+    has_artist: bool = False
+    # And something other than that folder's name agrees: a tag in the
+    # folder, or the library.
+    artist_confirmed: bool = False
+    various: bool = False
+
+    def is_artist(self, key: str) -> bool:
+        return bool(key) and (key in self.artists or _SEEDED_NAMES.has(key) or (self.known is not None and self.known.has(key)))
+
+
+@dataclass
+class _Group:
+    """The names in a folder that are cut the same way, column by column."""
+
+    size: int
+    # How many names the whole folder has.
+    folder: int
+    columns: int
+    heads: int
+    shared: list
+    distinct: list
+    artist_hits: list
+    album_hits: list
+    title_hits: list
+    years: list
+    template: Optional[Tuple[str, ...]] = None
+    # The names in front of the numbers differ, and each has its own count
+    # from one: the files of several records lie in the one folder.
+    restarts: bool = False
+
+
+@dataclass
+class _FolderReading:
+    names: dict
+    groups: dict
+    dominant: Optional[_Group]
+    # How many of the names end in each bracketed year; counted when asked.
+    year_endings: Optional[dict] = None
+    # The artists its names carry; worked out when asked.
+    artists_named: Optional[frozenset] = None
+
+
+def _names_ending_in_year(reading: _FolderReading, year: str) -> int:
+    if reading.year_endings is None:
+        counts: dict[str, int] = {}
+        for other in reading.names.values():
+            ending = _trailing_bracket(other.stem)
+            if ending and _YEAR_TEXT.match(ending[1].strip()):
+                counts[ending[1].strip()] = counts.get(ending[1].strip(), 0) + 1
+        reading.year_endings = counts
+    return reading.year_endings.get(year, 0)
+
+
+_EDGE_MARKS = " " + _MARKS + "_.,"
+
+
+# What a file manager calls a copy: "Copy of Salt", "Salt - Copy".
+_COPY_OF = re.compile(r"^copy\s+(?:\(\d+\)\s+)?of\s+(?=\S)", flags=re.IGNORECASE)
+_COPY_FIELD_END = re.compile(
+    r"^(?P<head>.*\S)\s+[" + re.escape(_DASHES) + r"]\s+copy(?:\s*\(\d+\))?$", flags=re.IGNORECASE
+)
+# What a browser calls a file it has downloaded before: "Salt (1)".
+_DOWNLOADED_AGAIN = re.compile(r"^(?P<head>.*[^\W\d_].*?)\s*\([1-9]\)$")
+
+
+def _without_copy_marks(tidied: list[str]) -> list[str]:
+    """ "Salt (2)", "Salt copy": a second copy of a file, where the file it
+    is a copy of stands beside it. What only a copy is ever called goes
+    wherever it stands: "Copy of Salt", "Salt - Copy", and "Salt (1)" on a
+    name with no track number in front (a record's "03 Intro (2)" may be
+    called that)."""
+    keys = {_name_key(text) for text in tidied}
+    cleaned = []
+    for text in tidied:
+        text = _COPY_OF.sub("", text).strip() or text
+        ended = _COPY_FIELD_END.match(text)
+        if ended:
+            text = ended.group("head").rstrip(_EDGE_MARKS) or text
+        match = _COPY_MARK.match(text)
+        head = match.group("head").rstrip(_EDGE_MARKS) if match else ""
+        again = _DOWNLOADED_AGAIN.match(text)
+        if head and _name_key(head) in keys:
+            text = head
+        elif again and not re.match(r"^[\(\[#]?\d", text):
+            text = again.group("head").rstrip(_EDGE_MARKS) or text
+        cleaned.append(text)
+    return cleaned
+
+
+def _numbers_after_a_shared_start(tidied: list[str]) -> list[str]:
+    """ "Marlow Finch - Glass Harbor 01 Salt": a number that stands at the
+    same place in a folder's names, after words they all share, is the
+    track's, whatever does or does not separate it from them. Only numbers
+    written the way a record's are (one of them "0N", or a run from the
+    start); a folder of "Artist - 99 Problems" and "Artist - 7 Rings" is
+    left alone."""
+    if len(tidied) < 3:
+        return tidied
+    words = [text.split() for text in tidied]
+    places: dict[tuple, list[int]] = {}
+    for index, listed in enumerate(words):
+        cut = _cut(tidied[index])
+        if cut.lead is not None or cut.inner is not None or cut.disc is not None:
+            # Numbered already, the way names are ("Track 01 - Salt").
+            continue
+        for place in range(1, len(listed) - 1):
+            if _NUMBER_WORD.match(listed[place]):
+                places.setdefault((place, tuple(word.casefold() for word in listed[:place])), []).append(index)
+    rewritten = list(tidied)
+    done: set[int] = set()
+    for (place, start), members in sorted(places.items(), key=lambda item: (-len(item[1]), item[0][0])):
+        if len(members) < 3 or len(members) * 5 < len(tidied) * 4 or not any(_LETTER_WORD.search(word) for word in start):
+            continue
+        digits = [_NUMBER_WORD.match(words[index][place]).group(1) for index in members]
+        numbers = sorted({int(text) for text in digits})
+        if len(numbers) * 5 < len(members) * 4:
+            continue
+        padded = any(len(text) >= 2 and text.startswith("0") for text in digits)
+        run = numbers[0] <= 2 and (numbers[-1] - numbers[0] + 1) * 2 <= len(numbers) * 3
+        if not (padded or run):
+            continue
+        for index, number in zip(members, digits):
+            if index in done:
+                continue
+            head = " ".join(words[index][:place]).rstrip(_EDGE_MARKS)
+            rest = " ".join(words[index][place + 1:]).lstrip(_EDGE_MARKS)
+            if head and rest:
+                rewritten[index] = f"{head} - {number} - {rest}"
+                done.add(index)
+    return rewritten
+
+
+# A number between two bare dashes, in a name that has spaces: "Marlow
+# Finch-Glass Harbor-03-Salt".
+_TIGHT_NUMBER = re.compile(r"(?<=[^\W\d_])[" + re.escape(_DASHES) + r"](\d{1,3})[" + re.escape(_DASHES) + r"](?=[^\W_])")
+
+
+def _numbers_between_bare_dashes(tidied: list[str], evidence: Optional["_Evidence"] = None) -> list[str]:
+    """ "Marlow Finch-Glass Harbor-03-Salt": typed with a bare dash for a
+    separator. A number standing between two of them is the track's, where
+    the names beside it are written that way too (three of them, most of
+    the folder) or it is written the way a track's is ("03"). What stands
+    in front of it is cut at its dash when it has one, and the names
+    beside it have one too."""
+    found = []
+    for index, text in enumerate(tidied):
+        if _FIELD_SEPARATOR.search(text) or not re.search(r"\s", text):
+            continue
+        matches = list(_TIGHT_NUMBER.finditer(text))
+        if len(matches) == 1:
+            found.append((index, matches[0]))
+    if not found:
+        return tidied
+    agreed = len(found) >= 3 and len(found) * 5 >= len(tidied) * 3
+    taken = [
+        (index, match) for index, match in found
+        if agreed or (len(match.group(1)) == 2 and match.group(1).startswith("0"))
+    ]
+    heads = [tidied[index][: match.start()] for index, match in taken]
+    # What stands whole in front of another name's number: a name by itself.
+    alone = {_name_key(head) for head in heads if not _LETTER_DASH.search(head)} - {""}
+
+    def vouched(text: str) -> bool:
+        key = _name_key(text)
+        return bool(key) and (
+            key in alone or (evidence is not None and (evidence.is_artist(key) or key in evidence.albums))
         )
 
-    return FilenameParts(None, None, stem or None, None, None)
+    def one_dash(head: str) -> Optional["re.Match"]:
+        # ("Jay-Z-01-Intro": a dash in a name typed without a space is in
+        # a word.)
+        if len(_LETTER_DASH.findall(head)) != 1 or not re.search(r"\s", head):
+            return None
+        return _LETTER_DASH.search(head)
+
+    dashed = sum(1 for head in heads if one_dash(head))
+    most = len(taken) >= 3 and dashed * 5 >= len(taken) * 4
+    rewritten = list(tidied)
+    for (index, match), head in zip(taken, heads):
+        rest = tidied[index][match.end():]
+        dash = one_dash(head)
+        if dash and not (evidence is not None and evidence.is_artist(_name_key(head))):
+            left, right = head[: dash.start()].strip(), head[dash.end():].strip()
+            if most or vouched(left) or vouched(right):
+                head = f"{left} - {right}"
+        rewritten[index] = f"{head} - {match.group(1)} - {rest}"
+    return rewritten
+
+
+_SIDE_LETTER = re.compile(r"^([A-Ha-h])\s*[" + re.escape(_DASHES) + r".:)]\s+(\S.*)$")
+
+
+def _lettered_sides(tidied: list[str]) -> list[str]:
+    """ "A - Salt", "B - Low Tide": a record's sides with one song each.
+    Only when every name in the folder is lettered, from A on, none twice."""
+    if len(tidied) < 2:
+        return tidied
+    found = [_SIDE_LETTER.match(text) for text in tidied]
+    if not all(found):
+        return tidied
+    letters = sorted(match.group(1).upper() for match in found)
+    if letters != [chr(ord("A") + place) for place in range(len(letters))]:
+        return tidied
+    return [f"{ord(match.group(1).upper()) - ord('A') + 1:02d} - {match.group(2)}" for match in found]
+
+
+def _names_led_by_the_artist(stems: Iterable[str], tidied: list[str], evidence: _Evidence) -> list[str]:
+    """ "01_Marlow_Finch_Salt": a name typed with no spaces has nothing
+    between its fields. Where the folder or the tags in it say who the
+    artist is, and the folder's names begin with that name, it is cut
+    there."""
+    if not evidence.artists:
+        return tidied
+    candidates = []
+    for index, (stem, text) in enumerate(zip(stems, tidied)):
+        if re.search(r"\s", stem.strip()) or _FIELD_SEPARATOR.search(text):
+            continue
+        listed = text.split()
+        lead = 1 if listed and _NUMBER_WORD.match(listed[0]) else 0
+        for count in range(min(len(listed) - lead - 1, 6), 0, -1):
+            if _name_key(" ".join(listed[lead : lead + count])) in evidence.artists:
+                candidates.append((index, lead, count, listed))
+                break
+    if len(candidates) < 2 or len(candidates) * 5 < len(tidied) * 4:
+        return tidied
+    rewritten = list(tidied)
+    for index, lead, count, listed in candidates:
+        number = f"{listed[0]} - " if lead else ""
+        rewritten[index] = f"{number}{' '.join(listed[lead : lead + count])} - {' '.join(listed[lead + count:])}"
+    return rewritten
+
+
+def _without_the_releasers_name(stems: Tuple[str, ...], folder_name: Optional[str]) -> list[str]:
+    """ "01-marlow_finch-salt-mossa" in "Marlow_Finch-Glass_Harbor-2004-MOSSA":
+    the name a release ends in, on every file of it. Only what the folder
+    ends in too, on names typed without spaces, and most of them."""
+    listed = list(stems)
+    folder = _nfc(folder_name or "").strip()
+    if not folder or re.search(r"\s", folder):
+        return listed
+    pieces = _TIGHT_DASH.sub("\x00", folder).split("\x00")
+    tag = pieces[-1].casefold()
+    if len(pieces) < 3 or not re.fullmatch(r"[^\W_]{2,12}", tag) or _YEAR_TEXT.match(tag):
+        return listed
+
+    def marked(stem: str) -> bool:
+        return (
+            not re.search(r"\s", stem)
+            and len(stem) > len(tag) + 1
+            and stem[-len(tag) - 1] in _DASHES
+            and stem.casefold().endswith(tag)
+        )
+
+    hits = [marked(stem) for stem in listed]
+    if sum(hits) < 3 or sum(hits) * 5 < len(listed) * 4:
+        return listed
+    return [stem[: -len(tag) - 1] if hit else stem for stem, hit in zip(listed, hits)]
+
+
+# The mark a release's files end in: who made it, or what from ("-SMR").
+_SHARED_MARK = re.compile(r"^[A-Z0-9]{2,6}$")
+
+
+def _without_a_shared_mark(stems: list[str], evidence: _Evidence) -> list[str]:
+    """ "01-01-Marlow_Finch-Salt-SMR": a short mark in capitals that every
+    name in the folder ends in, on names typed without spaces. No title
+    is on every file, and no artist's name known here is dropped."""
+    if len(stems) < 3:
+        return stems
+    tails = []
+    for stem in stems:
+        text = _nfc(stem).strip()
+        pieces = _TIGHT_DASH.sub("\x00", text).split("\x00")
+        if re.search(r"\s", text) or len(pieces) < 3 or not _SHARED_MARK.match(pieces[-1]):
+            return stems
+        if not re.search(r"[a-z]", text):
+            return stems
+        tails.append(pieces[-1])
+    if len(set(tails)) != 1 or re.fullmatch(r"\d+", tails[0]) or evidence.is_artist(_name_key(tails[0])):
+        return stems
+    return [_nfc(stem).strip()[: -len(tails[0]) - 1] for stem in stems]
+
+
+# A label's number for a release, in front of a file's own number:
+# "hbr031_01_marlow_finch_-_salt".
+_CODE_LEAD = re.compile(r"^(?P<code>[A-Za-z]{2,8}[-_]?\d{2,6}[A-Za-z]?)[\s_.\-]+(?=\d{1,3}(?!\d))")
+
+
+def _without_the_labels_number(stems: list[str], folder_name: Optional[str]) -> list[str]:
+    """Names that all begin with the number the folder's own name files
+    the release under, without it."""
+    folder = _nfc(folder_name or "").casefold()
+    if not folder or len(stems) < 3:
+        return stems
+    leads = [_CODE_LEAD.match(stem) for stem in stems]
+    codes = {lead.group("code").casefold() for lead in leads if lead}
+    if len(codes) != 1 or not all(leads):
+        return stems
+    code = next(iter(codes))
+    if not re.search(r"(?<![^\W_])" + re.escape(code) + r"(?![^\W_])", folder):
+        return stems
+    return [stem[lead.end():] for stem, lead in zip(stems, leads)]
+
+
+def _records_in_brackets(stems: list[str]) -> list[str]:
+    """ "(Marlow Finch - Glass Harbor) 01 - Salt": whose song and off what
+    record, in a bracket in front of every name. Read as the fields they
+    are, where most of the folder is named so and each bracket stands on
+    more than one name."""
+    opened = [_leading_bracket(_nfc(stem).strip()) for stem in stems]
+    carried = [
+        found is not None and found[2] in "([" and len([part for part in _FIELD_SEPARATOR.split(found[0]) if part.strip()]) == 2
+        for found in opened
+    ]
+    if sum(carried) < 3 or sum(carried) * 5 < len(stems) * 4:
+        return stems
+    counts = Counter(found[0] for found, hit in zip(opened, carried) if hit)
+    return [
+        f"{found[0]} - {found[1]}" if hit and counts[found[0]] >= 2 else stem
+        for stem, found, hit in zip(stems, opened, carried)
+    ]
+
+
+# A file's number in brackets, standing as a field: "Artist - (01) - Title".
+_NUMBER_IN_BRACKETS = re.compile(
+    r"(?<=\s[" + re.escape(_DASHES) + r"]\s)[\(\[]\s*(\d{1,3})\s*[\)\]](?=\s[" + re.escape(_DASHES) + r"]\s)"
+)
+
+
+def _read_names(context: FolderContext, evidence: _Evidence) -> _FolderReading:
+    plain = _without_the_releasers_name(context.stems, context.folder_name)
+    plain = _without_a_shared_mark(plain, evidence)
+    plain = _records_in_brackets(_without_the_labels_number(plain, context.folder_name))
+    dashes = _dash_fields(plain)
+    tidied = [_NUMBER_IN_BRACKETS.sub(r"\1", _tidy_stem(stem, dashes)) for stem in plain]
+    tidied = _lettered_sides(_numbers_between_bare_dashes(tidied, evidence))
+    if _spaced_dashes(tidied):
+        tidied = [_LETTER_DASH.sub(" - ", text) if _has_one_spaced_dash(text) else text for text in tidied]
+    tidied = _without_copy_marks(tidied)
+    tidied = _numbers_after_a_shared_start(tidied)
+    tidied = _names_led_by_the_artist(context.stems, tidied, evidence)
+    cuts = _tracks_that_vary(_without_false_discs([_cut(text) for text in tidied]))
+    numbering = _numbering(cuts)
+    names: dict[str, _Name] = {}
+    members: dict[Tuple[int, int], list[_Name]] = {}
+    for stem, cut in zip(context.stems, cuts):
+        name = _settle_number(cut, numbering, evidence.is_artist)
+        names[stem] = name
+        members.setdefault((len(name.fields), name.heads), []).append(name)
+
+    groups: dict[Tuple[int, int], _Group] = {}
+    for shape, listed in members.items():
+        columns, heads = shape
+        keys = [[_name_key(name.fields[column]) for name in listed] for column in range(columns)]
+        group = _Group(
+            size=len(listed),
+            folder=len(names),
+            columns=columns,
+            heads=heads,
+            shared=[len(listed) >= 2 and len(set(column)) == 1 for column in keys],
+            distinct=[len(set(column)) for column in keys],
+            artist_hits=[sum(1 for key in column if evidence.is_artist(key)) for column in keys],
+            album_hits=[sum(1 for key in column if key in evidence.albums) for column in keys],
+            title_hits=[sum(1 for key in column if key in evidence.titles) for column in keys],
+            years=[all(_YEAR_TEXT.match(name.fields[column]) for name in listed) for column in range(columns)],
+        )
+        if heads == 1 and group.distinct[0] >= 2:
+            runs: dict[str, list] = {}
+            for name in listed:
+                runs.setdefault(_name_key(name.fields[0]), []).append(name.track)
+            counted = [sorted(track for track in run if track) for run in runs.values()]
+            group.restarts = all(len(run) >= 2 and len(set(run)) == len(run) and run[0] <= 2 for run in counted) and any(
+                set(first) & set(second) for index, first in enumerate(counted) for second in counted[index + 1:]
+            )
+        groups[shape] = group
+    for shape, group in groups.items():
+        if group.size >= 2:
+            votes = Counter(tuple(_roles(name, group, evidence, _NO_TAGS)[0]) for name in members[shape])
+            group.template = votes.most_common(1)[0][0]
+    dominant = max(groups.values(), key=lambda group: (group.size, -group.columns), default=None)
+    return _FolderReading(names=names, groups=groups, dominant=dominant)
+
+
+@dataclass(frozen=True)
+class _OwnTags:
+    """What the file's own tags say, as keys."""
+
+    artists: frozenset = frozenset()
+    albums: frozenset = frozenset()
+    titles: frozenset = frozenset()
+
+
+_NO_TAGS = _OwnTags()
+
+
+_JOINED_BY_A_WORD = re.compile(r"\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s+", flags=re.IGNORECASE)
+
+
+def _credits_a_known_artist(field: str, evidence: "_Evidence", own: "_OwnTags") -> bool:
+    """ "Marlow Finch & Ada Vale", in Marlow Finch's folder: several
+    people, one of them who the folders or the tags say the artist is."""
+    known = own.artists | evidence.artists
+    if not known:
+        return False
+    people = [name for part in _JOINED_BY_A_WORD.split(field) for name in split_artist_names(part)]
+    return len(people) >= 2 and any(_name_key(person) in known for person in people)
+
+
+def _roles(name: _Name, group: Optional[_Group], evidence: _Evidence, own: _OwnTags) -> Tuple[list, bool]:
+    """What each field of a name is: "artist", "album", "title" or "year",
+    and whether anything but the order of the fields decided it."""
+    fields = name.fields
+    count = len(fields)
+    keys = [_name_key(field) for field in fields]
+    roles = ["title"] * count
+    if count <= 1:
+        return roles, True
+
+    grouped = group is not None and group.size >= 2
+
+    def shared(column: int) -> bool:
+        return grouped and group.shared[column]
+
+    def is_artist(column: int) -> bool:
+        key = keys[column]
+        if key in own.artists or evidence.is_artist(key):
+            return True
+        if _credits_a_known_artist(fields[column], evidence, own):
+            return True
+        # The folder's own name, standing where every name beside this one
+        # has it too: the artist whose folder this is. In one name of many
+        # it is a song called after the record.
+        return bool(key) and key == evidence.possible and (shared(column) or not grouped)
+
+    def is_album(column: int) -> bool:
+        return bool(keys[column]) and (keys[column] in own.albums or keys[column] in evidence.albums)
+
+    def is_title(column: int) -> bool:
+        return bool(keys[column]) and keys[column] in own.titles
+
+    def begins_with_the_record(column: int) -> bool:
+        # "Piano Concerto No. 1 in G - I. Allegro", in the folder of "Piano
+        # Concerto No. 1": the work and its movement, not an artist.
+        return any(
+            len(album) >= 6 and (keys[column] == album or keys[column].startswith(album + " "))
+            for album in (evidence.album_cores | own.albums)
+        )
+
+    def says_more_than_the_record(column: int) -> bool:
+        # ("Glass Harbor (Disc 1)" says no more than "Glass Harbor".)
+        plain = _name_key(split_disc_suffix(_split_decorations(fields[column])[0])[0])
+        albums = evidence.album_cores | evidence.albums | own.albums
+        return begins_with_the_record(column) and keys[column] not in albums and plain not in albums
+
+    def is_year(column: int) -> bool:
+        return bool(_YEAR_TEXT.match(fields[column])) and (not grouped or group.years[column])
+
+    # --- a number stood in the middle: what is in front of it is the artist
+    # and the album, what is behind it the title ---
+    if name.heads:
+        heads = list(range(name.heads))
+        if len(heads) >= 2:
+            for column in heads:
+                if is_year(column):
+                    roles[column] = "year"
+        named = [column for column in heads if roles[column] != "year"]
+        if len(named) == 1:
+            column = named[0]
+            if grouped and group.restarts and evidence.possible and not is_artist(column) and not evidence.has_artist:
+                # "Glass Harbor - 01 - Salt" beside "Low Tide - 01 - Reeds",
+                # in one folder with a name of its own: two records, each
+                # counted from one, in their artist's folder.
+                roles[column] = "album"
+            else:
+                roles[column] = "album" if is_album(column) and not is_artist(column) else "artist"
+        elif len(named) >= 2:
+            first, last = named[0], named[-1]
+            if len(named) == 2 and is_album(first) and not is_artist(first) and not is_album(last):
+                roles[first], roles[last] = "album", "artist"
+            else:
+                roles[first] = "artist"
+                for column in named[1:]:
+                    roles[column] = "album"
+            behind = list(range(name.heads, count))
+            in_front = keys[first]
+            vouched = in_front in own.artists or in_front in evidence.tagged or _SEEDED_NAMES.has(in_front) or (
+                evidence.known is not None and evidence.known.has(in_front)
+            )
+            if (
+                len(behind) == 2
+                and roles[first] == "artist"
+                and grouped
+                and group.size >= 3
+                and group.size * 5 >= group.folder * 4
+                and group.shared[first]
+                and group.distinct[behind[0]] == group.size
+                and group.distinct[behind[1]] * 5 >= group.size * 4
+                and not vouched
+                and not _is_version_text(fields[behind[1]])
+            ):
+                # "Harrow Records - Tape Two - 03 Ada Vale - Low Tide": every
+                # file names somebody else behind its number, so the name in
+                # front of them all is whose record it is (a label, a
+                # compiler), not who plays. (A few names of many with a dash
+                # behind the number are an artist's titles with a dash in
+                # them: "Interlude 1 - Salt".)
+                roles[first] = "label"
+                roles[behind[0]] = "artist"
+        return roles, True
+
+    # --- every field may be anything, so long as one is the title ---
+    if count >= 3:
+        for column in range(count - 1):
+            if is_year(column):
+                roles[column] = "year"
+    text = [column for column in range(count) if roles[column] != "year"]
+    if len(text) <= 1:
+        for column in text:
+            roles[column] = "title"
+        return roles, True
+
+    free = text
+    settled = True
+    artist = None
+    title = None
+
+    named = [column for column in free if is_artist(column)]
+    titled = [column for column in free if is_title(column)]
+    if titled and len(titled) < len(free):
+        title = titled[0]
+    elif grouped:
+        need = max(2, math.ceil(group.size / 2))
+        best = sorted(free, key=lambda column: -group.title_hits[column])
+        if group.title_hits[best[0]] >= need and group.title_hits[best[0]] > group.title_hits[best[1]]:
+            title = best[0]
+
+    if named and named[0] != title:
+        # The folders, the tags or the library name it.
+        artist = named[0]
+    elif grouped and _one_column_of_artists(group, free) is not None and _one_column_of_artists(group, free) != title:
+        # The names beside it that are known artists all stand in one place.
+        artist = _one_column_of_artists(group, free)
+    elif title is not None:
+        # The title is known, so what stands beside it is the artist, or
+        # the album when the artist is known from elsewhere and every file
+        # carries this.
+        others = [column for column in free if column != title]
+        first = others[0]
+        if not (is_album(first) or (evidence.has_artist and shared(first))):
+            artist = first
+    elif grouped and any(shared(column) for column in free) and not all(shared(column) for column in free):
+        # What every file shares is not a title.
+        if not evidence.has_artist:
+            candidates = [column for column in free if shared(column) and not is_album(column)]
+            if candidates:
+                artist = candidates[0]
+        elif (
+            not evidence.artist_confirmed
+            and evidence.albums
+            and shared(free[0])
+            and not is_album(free[0])
+            and not begins_with_the_record(free[0])
+            and group.size >= 3
+            and group.size * 5 >= group.folder * 4
+        ):
+            # The folders name an artist and a record, and every name in
+            # the record's folder begins with somebody else. "Artist -
+            # Title" is how names are written; a folder above a record is
+            # as often a shelf ("Folk", "From Dave") as an artist. Nothing
+            # else speaks for the folder, so the names have it.
+            artist = free[0]
+            settled = False
+    elif not evidence.has_artist or evidence.various or _every_file_names_someone_else(group, free):
+        if name.track is not None and not grouped and not evidence.various:
+            # "07 - Intro - Reprise", alone: a numbered track whose title
+            # has a dash in it as easily as an artist and a title. Kept
+            # whole: an unknown artist does less harm than a wrong one.
+            settled = False
+        elif len(free) == 2 and _is_version_text(fields[free[1]]) and not grouped:
+            # "Hotel Nowhere - Live": which recording, not whose.
+            pass
+        elif (
+            grouped
+            and len(free) == 2
+            and name.track is None
+            and not evidence.various
+            and group.size >= 4
+            and group.distinct[free[0]] == group.size
+            and group.distinct[free[1]] * 2 <= group.size
+            and not _is_version_text(fields[free[1]])
+        ):
+            # "Salt - Marlow Finch", "Reeds - Marlow Finch", "Kelp - Ada
+            # Vale", "Foam - Ada Vale": no song is called the same as the
+            # next, and who plays comes round again. The names that repeat
+            # are the artists.
+            artist = free[1]
+            settled = False
+        else:
+            # Nothing says: the convention, "Artist - Title".
+            artist = free[0]
+            settled = False
+    elif (
+        grouped
+        and len(free) == 2
+        and name.track is None
+        and not evidence.artist_confirmed
+        and group.size >= 3
+        and group.size * 5 >= group.folder * 4
+        and group.distinct[free[0]] >= 2
+        and group.distinct[free[1]] * 5 >= group.size * 4
+        and not _is_version_text(fields[free[1]])
+    ):
+        # "Lynx Diner - Blue Plate", "Lynx Diner - Decaf", "Stoat Electric -
+        # Fuse Box": songs with no number, by a few people who come round
+        # again, in a folder the names know nothing of. "Artist - Title" is
+        # how such names are written, and nothing vouches for the folder.
+        artist = free[0]
+        settled = False
+    # else: the folders name the artist and it is not in this name, so a
+    # separator here is one in the title.
+
+    if artist is not None:
+        roles[artist] = "artist"
+
+    rest = [column for column in free if column != artist]
+    if len(rest) >= 2:
+        album = None
+        for column in rest:
+            if column == title:
+                continue
+            if is_album(column):
+                album = column
+                break
+        if album is None and grouped:
+            for position, column in enumerate(rest[:-1]):
+                later = rest[position + 1:]
+                if (
+                    column != title
+                    and shared(column)
+                    and any(not shared(other) for other in later)
+                    and not says_more_than_the_record(column)
+                ):
+                    album = column
+                    break
+        if album is not None:
+            roles[album] = "album"
+
+    if not any(role == "title" for role in roles):
+        roles[-1] = "title"
+    return roles, settled
+
+
+def _one_column_of_artists(group: _Group, free: list) -> Optional[int]:
+    """The one place in a folder's names where the known artists stand:
+    at least two of them and half the folder, and more than anywhere else."""
+    ranked = sorted(free, key=lambda column: -group.artist_hits[column])
+    best, second = ranked[0], ranked[1]
+    need = max(2, math.ceil(group.size / 2))
+    if group.artist_hits[best] >= need and group.artist_hits[best] > group.artist_hits[second]:
+        return best
+    return None
+
+
+def _every_file_names_someone_else(group: Optional[_Group], free: list) -> bool:
+    """Every file is "Someone - Something" and the someones all differ: a
+    compilation, whatever folder it was filed under."""
+    if group is None or group.size < 3:
+        return False
+    return group.distinct[free[0]] == group.size
+
+
+def _fit_template(name: _Name, template: Tuple[str, ...]) -> Optional[list]:
+    """A name with more fields than the names beside it, read as they are
+    read: the extra fields are more of the title."""
+    extra = len(name.fields) - len(template)
+    if extra <= 0 or "title" not in template:
+        return None
+    first = template.index("title")
+    last = len(template) - 1 - template[::-1].index("title")
+    return list(template[:first]) + ["title"] * (last - first + 1 + extra) + list(template[last + 1:])
+
+
+# Readings of the last few folders, so a folder's names are compared once
+# and not once per file. Keyed by the objects a scan hands in for a folder.
+_READINGS: "OrderedDict[tuple, tuple]" = OrderedDict()
+_READINGS_KEPT = 8
+
+
+def _evidence_of(context: FolderContext) -> _Evidence:
+    artists = frozenset(key for key in (_name_key(name) for name in (context.folder_artist, *context.tag_artists)) if key)
+    folder_key = _name_key(context.folder_artist)
+    confirmed = bool(folder_key) and (
+        folder_key in {_name_key(name) for name in context.tag_artists}
+        or _SEEDED_NAMES.has(folder_key)
+        or (context.known is not None and context.known.has(folder_key))
+    )
+    albums = frozenset(key for key in (_name_key(name) for name in (context.folder_album, *context.tag_albums)) if key)
+    titles = frozenset(key for key in (_name_key(name) for name in context.tag_titles) if key)
+    cores = set()
+    for name in (context.folder_album, *context.tag_albums):
+        text = name or ""
+        for _ in range(3):
+            found = _trailing_bracket(text)
+            if not found or not found[0].strip():
+                break
+            text = found[0]
+        cores.add(_name_key(text))
+    return _Evidence(
+        artists=artists,
+        albums=albums,
+        titles=titles,
+        tagged=frozenset(key for key in (_name_key(name) for name in context.tag_artists) if key),
+        album_cores=frozenset(cores - {""}),
+        known=context.known,
+        possible=_name_key(context.possible_artist),
+        has_artist=bool(context.folder_artist),
+        artist_confirmed=confirmed,
+        various=context.various,
+    )
+
+
+def _reading_of(context: FolderContext) -> Tuple[_FolderReading, _Evidence]:
+    key = (
+        id(context.stems), len(context.stems), context.folder_artist, context.folder_album, context.various,
+        context.possible_artist, context.folder_name, id(context.tag_artists), id(context.tag_albums), id(context.tag_titles),
+        id(context.known), len(context.known) if context.known is not None else 0,
+    )
+    kept = _READINGS.get(key)
+    if kept is not None:
+        made_from = kept[0]
+        if (
+            made_from.stems is context.stems
+            and made_from.tag_artists is context.tag_artists
+            and made_from.tag_albums is context.tag_albums
+            and made_from.tag_titles is context.tag_titles
+            and made_from.known is context.known
+        ):
+            _READINGS.move_to_end(key)
+            return kept[1], kept[2]
+    evidence = _evidence_of(context)
+    reading = _read_names(context, evidence)
+    # The context is kept with the reading, so none of the objects the key
+    # names by address can be replaced by another while the reading is here.
+    _READINGS[key] = (context, reading, evidence)
+    while len(_READINGS) > _READINGS_KEPT:
+        _READINGS.popitem(last=False)
+    return reading, evidence
+
+
+def _own_tags(tags: Optional[dict]) -> _OwnTags:
+    if not tags:
+        return _NO_TAGS
+
+    def keys(*names) -> frozenset:
+        return frozenset(key for key in (_name_key(tags.get(name)) for name in names) if key)
+
+    return _OwnTags(artists=keys("artist", "album_artist"), albums=keys("album"), titles=keys("title"))
+
+
+def _artists_beside(reading: _FolderReading) -> frozenset:
+    """The artists the names in a folder carry, where two or more names
+    are cut alike and one of their fields is read as the artist."""
+    if reading.artists_named is None:
+        found = set()
+        for shape, group in reading.groups.items():
+            if group.size < 2 or not group.template or "artist" not in group.template:
+                continue
+            column = group.template.index("artist")
+            for other in reading.names.values():
+                if (len(other.fields), other.heads) == shape:
+                    found.add(_name_key(other.fields[column]))
+        reading.artists_named = frozenset(found - {""})
+    return reading.artists_named
+
+
+def _split_tight(name: _Name, evidence: _Evidence, own: _OwnTags, beside: frozenset = frozenset()) -> Optional[Tuple[str, str]]:
+    """"Adele-Hello": (artist, title) when one half is a name the folders,
+    the tags or the library know as an artist, or the names beside it
+    carry as one, and the other is not."""
+    if len(name.fields) != 1:
+        return None
+    field = name.fields[0]
+    cuts = list(_TIGHT_DASH.finditer(field))
+    if re.search(r"\s", field):
+        cuts += list(_UNDERSCORE_BETWEEN.finditer(field))
+    for match in cuts:
+        left, right = field[: match.start()].strip(), field[match.end():].strip()
+        if not left or not right:
+            continue
+        left_known = _name_key(left) in own.artists or evidence.is_artist(_name_key(left)) or _name_key(left) in beside
+        right_known = _name_key(right) in own.artists or evidence.is_artist(_name_key(right)) or _name_key(right) in beside
+        if left_known and not right_known:
+            return left, right
+        if right_known and not left_known:
+            return right, left
+    return None
+
+
+def _split_bracketed(name: _Name, evidence: _Evidence, own: _OwnTags) -> Optional[Tuple[str, str]]:
+    """"[Marlow Finch] Glass Harbor", "Glass Harbor (Marlow Finch)":
+    (artist, title) when what stands in the bracket is a name the folders,
+    the tags or the library know as an artist."""
+    if len(name.fields) != 1:
+        return None
+    field = name.fields[0]
+
+    def known(text: str) -> bool:
+        key = _name_key(text)
+        return bool(key) and (key in own.artists or evidence.is_artist(key) or key == evidence.possible)
+
+    leading = _leading_bracket(field)
+    if leading and known(leading[0]):
+        return leading[0].strip(), leading[1].strip()
+    trailing = _trailing_bracket(field)
+    if trailing and known(trailing[1]):
+        return trailing[1].strip(), trailing[0].strip()
+    # "Marlow Finch “Salt”", "Salt by Marlow Finch".
+    quoted = _WESTERN_QUOTED.match(field)
+    if quoted and known(quoted.group("head")):
+        return quoted.group("head").strip(), quoted.group("title").strip()
+    worded = _TITLE_BY.match(field)
+    if worded:
+        # Only the artist this folder or this file's tags name: with every
+        # artist in the library to match, "Killed by Death" is two names.
+        key = _name_key(worded.group("artist"))
+        if key and (key in own.artists or key in evidence.artists or key == evidence.possible):
+            return worded.group("artist").strip(), worded.group("title").strip()
+    return None
+
+
+def parse_filename(
+    file_path: str, context: Optional[FolderContext] = None, tags: Optional[dict] = None
+) -> FilenameParts:
+    """Everything the file's own name says. Fields it does not carry are
+    None; a title is always found (the whole name, if nothing else).
+
+    `context`, when the caller has it, is the folder the file sits in and
+    what is known about it; `tags` what the file's own tags say (`artist`,
+    `album_artist`, `album`, `title`). The name is read with whatever of
+    these there is (see the module docstring).
+    """
+    stem = Path(file_path).stem
+    if context is None or stem not in context.stems:
+        context = FolderContext(
+            stems=(stem,) if context is None else tuple(context.stems) + (stem,),
+            subfolders=context.subfolders if context else (),
+            folder_artist=context.folder_artist if context else None,
+            folder_album=context.folder_album if context else None,
+            various=context.various if context else False,
+            tag_artists=context.tag_artists if context else (),
+            tag_albums=context.tag_albums if context else (),
+            tag_titles=context.tag_titles if context else (),
+            possible_artist=context.possible_artist if context else None,
+            folder_name=context.folder_name if context else None,
+            known=context.known if context else None,
+            tree=context.tree if context else None,
+        )
+        evidence = _evidence_of(context)
+        reading = _read_names(context, evidence)
+    else:
+        reading, evidence = _reading_of(context)
+    own = _own_tags(tags)
+    name = reading.names[stem]
+    tidy = name.stem
+
+    if name.bare:
+        return FilenameParts(None, None, tidy or stem, name.track or None, name.disc)
+
+    group = reading.groups.get((len(name.fields), name.heads))
+    roles = None
+    settled = True
+    dominant = reading.dominant
+    if (
+        group is not None
+        and group.size == 1
+        and dominant is not None
+        and dominant.template is not None
+        and dominant.heads == name.heads
+        and dominant.columns < len(name.fields)
+        and not (name.heads == 0 and _credits_a_known_artist(name.fields[0], evidence, own))
+    ):
+        # One name with more fields than the rest of its folder.
+        roles = _fit_template(name, dominant.template)
+    if roles is None:
+        roles, settled = _roles(name, group, evidence, own)
+
+    artist = next((name.fields[column] for column, role in enumerate(roles) if role == "artist"), None)
+    album = " - ".join(name.fields[column] for column, role in enumerate(roles) if role == "album") or None
+    title = " - ".join(name.fields[column] for column, role in enumerate(roles) if role == "title") or None
+    year = next((int(name.fields[column]) for column, role in enumerate(roles) if role == "year"), None)
+    disc = name.disc
+    if album and artist is None and name.heads == 1 and group is not None and group.restarts and context.possible_artist:
+        # Several records in the folder of whoever made them (see `_roles`).
+        artist = context.possible_artist
+        settled = False
+    if album:
+        # "Marlow Finch - Glass Harbor (2004) - 03 - Salt", and "Glass
+        # Harbor (Disc 2)" in the same place; "[2004] Glass Harbor".
+        dated = _YEAR_PREFIX_BRACKETED.match(album)
+        if dated:
+            album, year = dated.group("rest").strip(), year or int(dated.group(1))
+        album, written = _split_decorations(album)
+        year = year or written
+        album, on_album = split_disc_suffix(album)
+        if on_album:
+            disc = disc or on_album
+            album, written = _split_decorations(album or "")
+            year = year or written
+        album = album or None
+
+    if artist is None and len(name.fields) == 1:
+        halves = _split_tight(name, evidence, own) or _split_bracketed(name, evidence, own)
+        if halves:
+            artist, title = halves
+        else:
+            # "Marlow Finch-Salt" beside "Marlow Finch - Low Tide": the
+            # names beside it say who that is, as far as they know.
+            halves = _split_tight(name, evidence, own, _artists_beside(reading))
+            if halves:
+                artist, title = halves
+                settled = False
+            else:
+                # "【歌手】歌名" beside another song with the same bracket in
+                # front: the bracket a name is written in.
+                led = _leading_bracket(name.fields[0])
+                if led and led[2] == "【" and not _is_junk_bracket(led[0]) and not _YEAR_TEXT.match(led[0].strip()):
+                    alike = sum(
+                        1
+                        for other in reading.names.values()
+                        if len(other.fields) == 1 and other.fields[0].startswith(f"【{led[0]}】")
+                    )
+                    if alike >= 2:
+                        artist, title = led[0].strip(), led[1].strip()
+                        settled = False
+
+    if artist:
+        # "Marlow Finch (Glass Harbor) - 03 - Salt": the record, said again
+        # beside the artist, where something else calls it that.
+        said_again = _trailing_bracket(artist)
+        if said_again and _name_key(said_again[1]) and _name_key(said_again[1]) in (evidence.albums | own.albums):
+            artist, album = said_again[0].strip(), album or said_again[1].strip()
+
+    ending = _trailing_bracket(title) if title else None
+    if ending:
+        inside = ending[1].strip()
+        if _YEAR_TEXT.match(inside):
+            # "Salt (2004)": a year, and maybe part of what the song is
+            # called ("Reunion (1999)"). It stays on the title, unless the
+            # folder's names all end in it: then it is the record's year,
+            # written on every file.
+            year = year or int(inside)
+            shared = _names_ending_in_year(reading, inside)
+            if shared >= 3 and shared * 5 >= len(reading.names) * 4:
+                title = ending[0].strip()
+        elif not album and _name_key(inside) and _name_key(inside) in (evidence.albums | own.albums):
+            # "Salt [Glass Harbor]": the record, where something else
+            # calls it that.
+            title, album = ending[0].strip(), inside
+
+    parsed = FilenameParts(
+        artist=artist,
+        album=album,
+        title=title or tidy or stem,
+        track_number=name.track or None,
+        disc_number=disc,
+        year=year,
+        settled=settled,
+    )
+
+    structured = parsed.artist is not None or parsed.track_number is not None
+    if _is_all_lower(tidy) and structured and (parsed.artist or parsed.title != tidy):
+        # "eminem - lose yourself", "01-dumpweed": typed without capitals,
+        # not styled that way. A name with any capital in it is left alone,
+        # and so is one that is nothing but itself ("untitled").
+        parsed = FilenameParts(
+            artist=parsed.artist,
+            album=_capitalise_words(parsed.album),
+            title=_capitalise_words(parsed.title),
+            track_number=parsed.track_number,
+            disc_number=parsed.disc_number,
+            year=parsed.year,
+            settled=parsed.settled,
+        )
+    return parsed
 
 
 def extract_metadata_from_filename(file_path: str) -> Tuple[Optional[str], Optional[str], str]:
@@ -139,64 +2400,1164 @@ def extract_track_number_from_filename(file_path: str) -> Optional[int]:
 def clean_folder_name(name: str) -> str:
     """An album folder's name without its year and format decorations:
     "Dune - Part Two (2024) [FLAC]" -> "Dune - Part Two"."""
-    cleaned = name.strip()
+    return split_folder_year(name)[0]
+
+
+_FORMAT_WORDS = {
+    "flac", "mp3", "aac", "alac", "m4a", "ogg", "opus", "wav", "web", "cd", "vinyl", "lossless", "hires",
+    "hi", "res", "kbps", "khz", "bit", "v0", "v2", "320", "256", "192", "128", "16", "24", "44", "48", "96",
+    "44.1", "88.2", "176.4", "192khz", "24bit", "16bit", "320kbps", "cbr", "vbr", "rip", "cdrip", "webrip", "scans",
+    "inch", "lp", "sacd", "dsd", "ape", "wv", "wma", "aiff", "tracks", "image", "cue", "log", "lossy",
+}
+
+
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?"
+    r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+_MONTH_NUMBER = r"(?:0?[1-9]|1[0-2])"
+_A_YEAR = r"((?:19|20)\d{2})"
+_FULL_DATE = (
+    r"(?:" + _A_YEAR + r"[-./]" + _MONTH_NUMBER + r"[-./]" + _DAY
+    + r"|" + _DAY + r"[-./]" + _MONTH_NUMBER + r"[-./]" + _A_YEAR + r")"
+)
+_RELEASE_MARK = r"(?:released?|rel\.|\(c\)|\(p\)|©|℗|copyright)"
+# What says when a record came out and nothing else: "2004-05-12",
+# "12.05.2004", "May 2004", "Released 2004", "© 2004".
+_RELEASE_DATE = re.compile(
+    r"^(?:" + _RELEASE_MARK + r"\s*:?\s*)?(?:"
+    + _FULL_DATE
+    + r"|" + _A_YEAR + r"[-./]" + _MONTH_NUMBER
+    + r"|" + _MONTH_NUMBER + r"[-./]" + _A_YEAR
+    + r"|(?:" + _DAY + r"\.?\s+)?" + _MONTH + r"\.?\s+(?:" + _DAY + r",?\s+)?" + _A_YEAR
+    + r"|" + _A_YEAR
+    + r")$",
+    flags=re.IGNORECASE,
+)
+# The same at the end of a name, in no bracket: "Glass Harbor - 2004-05-12",
+# "Glass Harbor © 2004".
+_RELEASE_DATE_END = re.compile(
+    r"^(?P<head>.*[^\W\d_].*?)\s*(?:[" + re.escape(_DASHES) + r",]\s*)?(?:"
+    + _FULL_DATE + r"|(?:\(c\)|\(p\)|©|℗)\s*" + _A_YEAR + r")$",
+    flags=re.IGNORECASE,
+)
+
+
+def _release_year(match: "re.Match") -> Optional[int]:
+    return next((int(group) for group in match.groups() if group and _YEAR_TEXT.match(group)), None)
+
+
+# A size a format comes in, written with its unit: "24b", "96khz", "320k",
+# "44.1khz", "16bit".
+_SIZE_WORD = re.compile(r"^\d{1,4}(?:\.\d)?(?:k|khz|kbps|kbit|bit|b|inch)$")
+# What a shop or a label files a release under: "248113907", "HBR003",
+# "WARPCD-128". Alone in a bracket on a folder's name it is no part of it.
+_RELEASE_ID = re.compile(r"^(?:\d{5,}|[A-Z]{2,8}[-_ ]?\d{2,6}[A-Z]?)$")
+# A number that, alone in a bracket, is a bit rate and nothing else.
+_BIT_RATES = {"320", "256", "192", "128"}
+# "2CD", "3xLP": how many discs a release has.
+_DISC_COUNT = re.compile(r"^\d{1,2}x?(?:cd|lp|dvd|sacd|discs?|vinyls?)s?$")
+
+
+def _format_bracket_year(content: str) -> Tuple[bool, Optional[int]]:
+    """Whether a bracket holds nothing but formats, sizes and maybe the
+    year ("2004, FLAC", "WEB 24-96", "FLAC 2004"), and the year."""
+    words = [word for word in re.split(r"[^\w.]+", content.casefold()) if word]
+    if not words:
+        return False, None
+    years = [word for word in words if _YEAR_TEXT.match(word)]
+    others = [word for word in words if word not in years]
+    if not others or len(years) > 1:
+        return False, None
+    def is_format(word: str) -> bool:
+        return word in _FORMAT_WORDS or bool(_DISC_COUNT.match(word)) or bool(_SIZE_WORD.match(word))
+
+    lettered = any(is_format(word) and re.search(r"[^\W\d_]", word) for word in others)
+    if lettered:
+        # "FLAC 24-96", "WEB 320", "2CD": a format's name and its numbers.
+        formats = all(is_format(word) or word.replace(".", "").isdigit() for word in others)
+    elif len(others) >= 2:
+        # Numbers only: every one of them a size a format comes in
+        # ("24-96", "16-44.1"), not "(2+12)" or "(3-16)".
+        formats = all(word in _FORMAT_WORDS for word in others)
+    else:
+        formats = others[0] in _BIT_RATES
+    if formats:
+        return True, int(years[0]) if years else None
+    return False, None
+
+
+# What a name ends in when its format was typed after it with no bracket:
+# "Glass Harbor 320kbps", "Glass Harbor @320", "Glass Harbor FLAC".
+_BARE_FORMAT_END = re.compile(
+    r"^(?P<head>.*[^\W\d_].*?)(?<=[^\W_\)\]])\s+(?:@\s?\d{3}|\d{2,4}\s?(?:kbps|kbit|k)|(?:16|24)[- ]?bit|FLAC|MP3|AAC|ALAC|M4A|OGG|WAV)$"
+)
+_THAI = re.compile(r"[\u0e00-\u0e7f]")
+# A year counted the Thai way, 543 ahead: "(2558)" is 2015.
+_THAI_YEAR = re.compile(r"^25\d{2}$")
+
+
+def _split_decorations(name: str) -> Tuple[str, Optional[int]]:
+    """A folder's name without what stands in brackets at its end: the
+    format, the year."""
+    cleaned = _nfc(name).strip()
+    year = None
+    unbracketed = False
     for _ in range(3):
         before = cleaned
+        if _DISC_SUFFIX_BRACKETED.match(cleaned):
+            # "Glass Harbor [CD2]": which disc, not what it was made from.
+            break
+        bare = _BARE_FORMAT_END.match(cleaned)
+        if bare:
+            cleaned = bare.group("head").strip()
+            unbracketed = True
+        found = _trailing_bracket(cleaned)
+        if found and _THAI_YEAR.match(found[1].strip()) and _THAI.search(found[0]):
+            year = year or int(found[1].strip()) - 543
+            cleaned = found[0].strip()
+            found = _trailing_bracket(cleaned)
+        if found:
+            formats, written = _format_bracket_year(found[1])
+            dated = None if formats else _RELEASE_DATE.match(found[1].strip())
+            if not formats and not dated and found[2] != "(" and _RELEASE_ID.match(found[1].strip()):
+                # "Low Tide [248113907]", "Low Tide {HBR003}".
+                cleaned = found[0].strip()
+                continue
+            if formats:
+                year = year or written
+                cleaned = found[0].strip()
+            elif dated:
+                year = year or _release_year(dated)
+                cleaned = found[0].strip()
+            elif not year:
+                # "(Harrow Records, 2004)": a year among what else a
+                # release is noted with. The note stays on the name; what
+                # an edition is called ("Live, 1999") is no release note.
+                noted = [part.strip() for part in re.split(r"\s*[,;]\s*", found[1]) if part.strip()]
+                years = [part for part in noted if _YEAR_TEXT.match(part)]
+                if len(noted) >= 2 and len(years) == 1 and not any(_is_version_text(part) for part in noted):
+                    year = int(years[0])
+        dated_end = _RELEASE_DATE_END.match(cleaned)
+        if dated_end:
+            year = year or _release_year(dated_end)
+            cleaned = dated_end.group("head").strip()
         cleaned = _FORMAT_SUFFIX.sub("", cleaned)
-        cleaned = _YEAR_SUFFIX.sub("", cleaned)
+        match = _YEAR_SUFFIX.search(cleaned)
+        if match and cleaned[: match.start()].strip():
+            year = year or int(match.group(1) or match.group(2))
+            cleaned = cleaned[: match.start()]
         cleaned = cleaned.strip()
         if cleaned == before:
             break
-    return cleaned or name.strip()
+    if unbracketed and not year:
+        # "Glass Harbor 2004 320kbps": the year stood among the rest of it.
+        dated_bare = _YEAR_SUFFIX_BARE.match(cleaned)
+        if dated_bare:
+            cleaned, year = dated_bare.group("rest").strip(), int(dated_bare.group(2))
+    return cleaned, year
+
+
+def split_folder_year(name: str) -> Tuple[str, Optional[int]]:
+    """An album folder's name and the year written on it: "Graduation
+    [2007] [FLAC]", "1991 - Metallica", "[1986] Master of Puppets". A
+    folder that is only a number ("1989", "21") is a title, not a year."""
+    cleaned, year = _split_decorations(name)
+    cleaned, leading = _split_leading_year(cleaned)
+    return (cleaned or name.strip()), (year or leading)
+
+
+def _split_leading_year(name: str) -> Tuple[str, Optional[int]]:
+    match = _DATE_PREFIX.match(name) or _YEAR_PREFIX.match(name) or _YEAR_PREFIX_BRACKETED.match(name)
+    if match:
+        return match.group("rest").strip(), int(match.group(1))
+    return name, None
+
+
+def split_disc_suffix(name: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
+    """An album's name and the disc written at its end: "Live Killers (Disc
+    2)" -> ("Live Killers", 2). A name without one comes back as it is."""
+    if not name:
+        return name, None
+    text = name.strip()
+    match = _DISC_SUFFIX_BRACKETED.match(text) or _DISC_SUFFIX_BARE.match(text)
+    if not match:
+        return name, None
+    head = match.group("head").strip(" -,_")
+    number = _count(match.group("number") or match.group("word"))
+    if not head or not number:
+        return name, None
+    return head, number
 
 
 def is_disc_folder(name: str) -> bool:
-    return bool(_DISC_FOLDER.match(name.strip()))
+    text = name.strip()
+    return bool(_DISC_FOLDER.match(text) or _NAMED_DISC_FOLDER.match(text) or _medium_folder_number(text))
+
+
+def disc_folder_number(name: str) -> Optional[int]:
+    """The disc a disc folder is: "CD2" -> 2, "Disc 1 - LA Forum" -> 1,
+    "Side B" and a bare "Disc" -> None."""
+    text = name.strip()
+    for pattern in (_NAMED_DISC_FOLDER, _DISC_FOLDER_NUMBER, _DISC_FOLDER_TRAILING_NUMBER):
+        match = pattern.match(text)
+        if match:
+            number = _count(next((group for group in match.groups() if group), ""))
+            return number if number else None
+    return _medium_folder_number(text)
+
+
+def _depth_below(path: Path, base_path: str) -> Optional[int]:
+    """How many folders lie between the library root and the file, or None
+    when the file is not under the root.
+
+    Read off the two paths as written where that works: asking the disk to
+    resolve them costs a round trip per folder, per file, and the library
+    is usually on a network mount. The disk is only asked when the paths
+    are written differently (a root given through a symlink).
+    """
+    try:
+        return len(path.relative_to(Path(base_path)).parts) - 1
+    except ValueError:
+        pass
+    try:
+        return len(path.resolve().relative_to(Path(base_path).resolve()).parts) - 1
+    except (ValueError, OSError):
+        return None
+
+
+def _names_nothing(name: str, inside_library: bool) -> bool:
+    lowered = " ".join(name.strip().casefold().split())
+    if lowered in _GENERIC_FOLDERS or lowered in _GENERIC_UNLESS_UNDER_AN_ARTIST:
+        return True
+    return not inside_library and lowered in _MOUNT_FOLDERS
+
+
+# --- Shelves: folders that sort a library and name nothing in it ----------------
+
+_GENRE_KEYS = frozenset(_name_key(name) for pair in _GENRE_NAMES.items() for name in pair) - {""}
+# "A", "#", "0-9", "A-C": the shelf of everything that begins with it.
+# What the last word of a kind of music is: "Post-Rock", "Indie Folk".
+_GENRE_ENDINGS = {
+    "rock", "metal", "pop", "jazz", "punk", "folk", "house", "techno", "trance", "core", "wave", "hop", "rap",
+    "blues", "soul", "funk", "disco", "ambient", "electronic", "electronica", "classical", "country", "reggae",
+    "indie", "alternative", "dub", "dubstep", "bass", "gaze", "grind", "psych", "prog", "ska", "latin", "world",
+    "instrumental", "experimental", "noise", "industrial", "garage", "grunge", "emo", "hardcore", "lofi",
+    "synth", "edm", "dance", "rnb", "gospel", "opera", "baroque", "acoustic", "downtempo", "chillout", "idm",
+    "breakbeat", "dnb", "shoegaze", "americana", "bluegrass",
+}
+
+
+def _is_genre_label(text: str) -> bool:
+    """Whether a bracket holds a kind of music: one the server knows, or up
+    to three words ending in what a kind of music ends in."""
+    if _name_key(text) in _GENRE_KEYS:
+        return True
+    words = [word for word in re.split(r"[^\w]+", text.casefold()) if word]
+    return 1 <= len(words) <= 3 and words[-1] in _GENRE_ENDINGS and words[0] not in {"the", "a", "an"}
+
+
+_INDEX_SHELF = re.compile(r"^(?:[^\W\d_]|\#|\d|0\s*-\s*9|[^\W\d_]\s*-\s*[^\W\d_])$")
+# "1990s", "90s", "2000-2009".
+_DECADE_SHELF = re.compile(r"^(?:(?:19|20)?\d0'?s|(?:19|20)\d{2}\s*[-–]\s*(?:19|20)?\d{2,4})$", flags=re.IGNORECASE)
+_LEADING_ARTICLE = re.compile(r"^(?:the|a|an|der|die|das|le|la|les|el|los|las)\s+", flags=re.IGNORECASE)
+
+
+def _is_index_shelf(name: str, below: Optional[str]) -> bool:
+    """Whether a folder is the shelf its child is filed on by first letter:
+    "M" above "Marlow Finch", "#" above "50 Cent", "A-C" above "Beatles"."""
+    text = name.strip()
+    if not below or not _INDEX_SHELF.match(text):
+        return False
+    firsts = set()
+    for candidate in (below.strip(), _LEADING_ARTICLE.sub("", below.strip())):
+        initial = next((char for char in candidate if char.isalnum()), "")
+        if initial:
+            firsts.add(initial.casefold())
+    if not firsts:
+        return False
+    if text == "#" or text[0].isdigit():
+        return any(not initial.isalpha() for initial in firsts)
+    if len(text) == 1:
+        return text.casefold() in firsts
+    low, high = text[0].casefold(), text[-1].casefold()
+    return any(low <= initial <= high for initial in firsts)
+
+
+@lru_cache(maxsize=8192)
+def _folder_fields(name: str) -> Tuple[str, Optional[int], Optional[int], Tuple[str, ...]]:
+    """An album folder's name cut the way a file's name is: (the name
+    without its decorations, the year on it, the disc on it, its fields).
+    A bracket that says the record has many performers ("[VA]", "(Various
+    Artists)") becomes a field of its own."""
+    text = _plain_marks(_as_written(_nfc(name).strip()))
+    leading = _leading_bracket(text)
+    if leading and is_various_name(leading[0]):
+        text = f"{VARIOUS_ARTISTS} - {leading[1]}"
+    else:
+        # "(Post-Rock) [CD] Marlow Finch - Glass Harbor": the shelf it was
+        # filed on and what it was made from, written on the folder.
+        for _ in range(3):
+            if not leading or not leading[1].strip() or _RELEASE_DATE.match(leading[0].strip()):
+                break
+            # (A format is never a name; a kind of music may be the first
+            # word of one, so it goes only from in front of two fields. So
+            # does anything else in square brackets that words follow:
+            # "[HBR012] Marlow Finch - Glass Harbor", "[EP] Marlow Finch -
+            # Salt". "[Marlow Finch] - Glass Harbor" is a name in brackets.)
+            closed = text.find(_BRACKETS[text[0]])
+            labels = leading[2] == "[" and text[closed + 1:].lstrip()[:1] not in _DASHES + "_"
+            if not _format_bracket_year(leading[0])[0] and not (
+                (_is_genre_label(leading[0]) or labels) and _FIELD_SEPARATOR.search(leading[1])
+            ):
+                break
+            text = leading[1].strip()
+            leading = _leading_bracket(text)
+    tail = _FORMAT_TAIL.search(text)
+    if tail and text[: tail.start()].strip():
+        # "Glass Harbor - 2004, FLAC (tracks+.cue), lossless".
+        text = text[: tail.start()].strip()
+    trailing = _trailing_bracket(text)
+    if trailing and is_various_name(trailing[1]):
+        text = f"{VARIOUS_ARTISTS} - {trailing[0]}"
+    released = False
+    if text and not re.search(r"\s", text):
+        # ("-(HBR-003)-": what stands in a bracket is one thing, whatever
+        # dashes it has.)
+        text = re.sub(
+            r"[\(\[][^\(\)\[\]]*[\)\]]",
+            lambda match: re.sub("[" + re.escape(_DASHES) + "]", "\x02", match.group(0)),
+            text,
+        )
+        # ("-(HBR003)-": a bracket between dashes is a field too.)
+        text = _DASH_BY_BRACKET.sub("\x00", text).replace("\x00", "-\u2060")
+        text = text.replace("-\u2060", "\x01")
+        pieces = _TIGHT_DASH.sub("\x00", text).replace("\x01", "\x00").split("\x00")
+        text = text.replace("\x01", "-")
+        named_pieces = sum(1 for piece in pieces if _LETTER_WORD.search(piece))
+        dashes = len(pieces) - 1 if named_pieces >= 2 and _LETTER_WORD.search(pieces[0]) else 0
+        if (
+            dashes >= 2
+            and not _stand_in(text)
+            and text == text.lower()
+            and all(re.fullmatch(r"[^\W\d_]+", piece) and piece not in _RELEASE_LABELS for piece in pieces)
+        ):
+            # "crumbs-for-the-ambassador": small letters and dashes only,
+            # as a site writes a name into an address. The dashes are its
+            # spaces, and it is one name.
+            text = " ".join(pieces)
+        elif dashes >= 2 or (dashes == 1 and _stand_in(text)):
+            # "Marlow_Finch-Glass_Harbor-2004": typed without spaces, the
+            # dashes stand between the fields.
+            mark = _stand_in(text)
+            parts = _DASH_BY_BRACKET.sub("\x00", _TIGHT_DASH.sub("\x00", text)).split("\x00")
+            text = " - ".join(" ".join(part.replace(mark, " ").split()) if mark else part for part in parts)
+            released = dashes >= 2
+        else:
+            text = _respaced(text)
+        text = text.replace("\x02", "-")
+    text = " ".join(text.split())
+    text, year = _split_decorations(text)
+    quoted = _QUOTED_TITLE.match(text) if text else None
+    if quoted and quoted.group("head").rstrip(_EDGE_MARKS) and not quoted.group("tail"):
+        # "歌手《专辑》": the record's name in the marks a title is quoted in.
+        text = f"{quoted.group('head').rstrip(_EDGE_MARKS)} - {quoted.group('title').strip()}"
+    text, disc = split_disc_suffix(text)
+    if disc:
+        # "Glass Harbor (2004) CD1": the year stood before the disc.
+        text, before_disc = _split_decorations(text or "")
+        year = year or before_disc
+    if text and re.search(r"\s", text):
+        middle = _TIGHT_YEAR_INSIDE.search(text)
+        ending = None if middle else _TIGHT_YEAR_END.match(text)
+        if middle:
+            text = f"{text[: middle.start()]} - {middle.group(1)} - {text[middle.end():]}"
+        elif ending:
+            head = ending.group("head")
+            if ending.group("mark") in _DASHES and _has_one_spaced_dash(head):
+                # "Marlow Finch-Glass Harbor-2004": whoever typed it stands
+                # a dash between fields, and the name has one more.
+                head = _LETTER_DASH.sub(" - ", head)
+            text = f"{head} - {ending.group(3)}"
+    text, leading = _split_leading_year(text or "")
+    year = year or leading
+    inside = _YEAR_INSIDE.search(text or "")
+    if inside:
+        year = year or int(inside.group(1))
+        after = text[inside.end():].strip(" -–—_,.")
+        if _format_bracket_year(after)[0] or (text[inside.end()] in _DASHES and _is_genre_label(after)):
+            # "Glass Harbor (2004) WEB", "Glass Harbor (2004) - FLAC",
+            # "Glass Harbor (2004) - Indie Folk".
+            text = text[: inside.start()]
+        elif text[inside.end()] in _BRACKETS:
+            # "Glass Harbor (2004) (Deluxe Edition)".
+            text = f"{text[: inside.start()]} {text[inside.end():]}"
+        else:
+            # "Marlow Finch (2004) Glass Harbor": the year stands between
+            # two fields.
+            text = f"{text[: inside.start()]} - {text[inside.end():].lstrip(_EDGE_MARKS)}"
+    fields = [part.strip() for part in _FIELD_SEPARATOR.split(text) if part.strip()]
+    labelled = False
+    while len(fields) >= 3 and _format_bracket_year(fields[-1])[0]:
+        # "Marlow Finch - Glass Harbor - 2004 - FLAC".
+        fields.pop()
+        labelled = True
+    if labelled:
+        text = " - ".join(fields)
+    if released and len(fields) >= 3:
+        # What a release is labelled with, and after its year the name of
+        # whoever released it.
+        years = [index for index, field in enumerate(fields) if _YEAR_TEXT.match(field)]
+        if years and years[-1] >= 2:
+            fields = fields[: years[-1] + 1]
+        kept = [
+            field
+            for field in fields
+            if field.casefold() not in _RELEASE_LABELS
+            and not _DISC_COUNT.match(field.casefold())
+            and not _RELEASE_ID.match(field.strip("()[]{}"))
+            and not _format_bracket_year(field)[0]
+        ]
+        if len(kept) >= 2:
+            fields = kept
+            text = " - ".join(fields)
+    return text, year, disc, tuple(fields)
+
+
+# A dash with a bracket on one side of it, in a name typed without spaces.
+_DASH_BY_BRACKET = re.compile(
+    r"(?<=[\)\]])[" + re.escape(_DASHES) + r"](?=[^\W_\(\[])|(?<=[^\W_])[" + re.escape(_DASHES) + r"](?=[\(\[])"
+)
+# What follows a comma at the end of a folder's name when it says how the
+# files were made: ", FLAC (tracks+.cue), lossless".
+_FORMAT_TAIL = re.compile(r"\s*,\s*(?:flac|mp3|ape|wv|wav|alac|aac|ogg|opus|lossless|lossy)\b.*$", flags=re.IGNORECASE)
+
+# Whether a folder's files are numbered the way a record's are; asked once
+# per folder.
+_NUMBERED: "OrderedDict[int, tuple]" = OrderedDict()
+
+
+# What an artist's name is told apart with: "Marlow Finch [UK]", "Marlow
+# Finch (band)".
+_ARTIST_KINDS = {"band", "group", "duo", "trio", "artist", "singer", "rapper", "musician", "dj", "producer", "composer"}
+_COUNTRY_CODE = re.compile(r"^[A-Z]{2,3}$")
+
+
+def _artist_folder_name(name: str) -> str:
+    """An artist's folder without what it is decorated with."""
+    cleaned = _ARTIST_DECORATION.sub("", name).strip() or name.strip()
+    # "Marlow Finch - Topic": the channel a video site keeps an artist's
+    # records on.
+    cleaned = re.sub(r"\s+[" + re.escape(_DASHES) + r"]\s+Topic$", "", cleaned).strip() or cleaned
+    found = _trailing_bracket(cleaned)
+    if found and (_COUNTRY_CODE.match(found[1].strip()) or found[1].strip().casefold() in _ARTIST_KINDS):
+        cleaned = found[0].strip() or cleaned
+    return cleaned
+
+
+def _numbered_like_a_record(context: Optional[FolderContext]) -> bool:
+    if context is None or len(context.stems) < 2:
+        return False
+    kept = _NUMBERED.get(id(context.stems))
+    if kept is not None and kept[0] is context.stems:
+        return kept[1]
+    dashes = _dash_fields(context.stems)
+    cuts = _without_false_discs([_cut(_tidy_stem(stem, dashes)) for stem in context.stems])
+    leads = [cut.lead for cut in cuts if cut.lead is not None or cut.inner is not None]
+    answer = len(leads) * 5 >= len(cuts) * 4
+    _NUMBERED[id(context.stems)] = (context.stems, answer)
+    while len(_NUMBERED) > _READINGS_KEPT:
+        _NUMBERED.popitem(last=False)
+    return answer
+
+
+def _level_holds_artists(tree: Optional[FolderTree], folder: Path, inside_library: bool) -> bool:
+    """Whether the folders beside this one are artists' folders: at least
+    two of them, and at least half, hold folders of their own."""
+    if tree is None:
+        return False
+    parent = str(folder.parent)
+    others = [
+        name
+        for name in tree.beside(str(folder))
+        if name != folder.name and not _names_nothing(name, inside_library) and not is_disc_folder(name)
+    ]
+    if len(others) < 2:
+        return False
+    sample = others[:24]
+    holding = sum(
+        1
+        for name in sample
+        if any(not is_disc_folder(inner) for inner in tree.folders_in(os.path.join(parent, name)))
+    )
+    return holding >= 2 and holding * 2 >= len(sample)
+
+
+def _album_field(name: str) -> str:
+    """The last field of a record folder's name: where its title stands."""
+    fields = _folder_fields(name)[3]
+    return fields[-1] if fields else ""
+
+
+def _is_below(folder: Path, base_path: str) -> bool:
+    """Whether a folder lies inside the library, and is not its root."""
+    try:
+        return len(folder.relative_to(Path(base_path)).parts) >= 1
+    except ValueError:
+        pass
+    try:
+        return len(folder.resolve().relative_to(Path(base_path).resolve()).parts) >= 1
+    except (ValueError, OSError):
+        return False
+
+
+# How many of the folders beside a record's parent are looked into.
+_FOLDERS_AROUND = 60
+
+
+def _folders_around_agree(
+    tree: Optional[FolderTree], folder: Path, test: Callable[[str], bool], base_path: str, key: str, least: int = 2
+) -> bool:
+    """Whether the folders beside this one mostly pass a test; and, where
+    it has too few beside it to say (an artist with one record), whether
+    the records of the artists around it do: a library is filed one way.
+    `key` names the test, for keeping the answer. Nothing outside the
+    library is listed."""
+    if tree is None:
+        return False
+    if _folders_beside_agree(tree, folder, test):
+        return True
+    beside = [name for name in tree.beside(str(folder)) if not is_disc_folder(name)]
+    if len(beside) > 2 or not test(folder.name):
+        return False
+    parent = folder.parent
+    if not _is_below(parent, base_path):
+        return False
+    kept = (str(parent.parent), key)
+    if kept not in tree.memo:
+        passing = total = 0
+        for name in tree.beside(str(parent))[:_FOLDERS_AROUND]:
+            for record in tree.folders_in(os.path.join(str(parent.parent), name)):
+                if is_disc_folder(record):
+                    continue
+                total += 1
+                passing += bool(test(record))
+        tree.memo[kept] = passing >= least and passing * 2 >= total
+    return tree.memo[kept]
+
+
+def _folders_beside_agree(tree: Optional[FolderTree], folder: Path, test: Callable[[str], bool]) -> bool:
+    """Whether the folders beside this one (itself among them) mostly pass
+    a test: at least two do, and at least half of them."""
+    if tree is None:
+        return False
+    names = [name for name in tree.beside(str(folder)) if not is_disc_folder(name)]
+    passing = sum(1 for name in names if test(name))
+    return passing >= 2 and passing * 2 >= len(names)
+
+
+def _is_kind_of_music(name: str) -> bool:
+    """A kind of music as a folder's name: one the server knows, words
+    that end in what a kind of music ends in, or one word made that way
+    ("Krautrock", "Synthpop")."""
+    if _name_key(name) in _GENRE_KEYS or _is_genre_label(name):
+        return True
+    word = name.strip().casefold()
+    return bool(re.fullmatch(r"[^\W\d_]+", word)) and any(
+        word.endswith(ending) and len(word) >= len(ending) + 3 for ending in _GENRE_ENDINGS
+    )
+
+
+def _kinds_of_music_beside(tree: FolderTree, folder: Path, inside_library: bool) -> bool:
+    """Whether the folders beside this one are mostly kinds of music: two
+    or more, and at least half of those that name anything."""
+    names = [
+        name
+        for name in tree.beside(str(folder))
+        if not is_disc_folder(name) and not _names_nothing(name, inside_library)
+    ]
+    kinds = sum(1 for name in names if _is_kind_of_music(name))
+    return kinds >= 2 and kinds * 2 >= len(names)
+
+
+def _naming_fields(cut: Tuple[str, ...]) -> list:
+    """The fields of a record folder's name that name something: not its
+    year, not its place in somebody's order, not a label's number for it."""
+    fields = [field for field in cut if not _YEAR_TEXT.match(field)]
+    if len(fields) >= 2 and _ORDINAL_FIELD.match(fields[0]):
+        fields = fields[1:]
+    if len(fields) >= 3 and _CATALOGUE_FIELD.match(fields[0]):
+        fields = fields[1:]
+    return fields
+
+
+def _numbered_in_a_row(tree: Optional[FolderTree], folder: Path, place: Callable[[str], Optional[str]]) -> bool:
+    """Whether the folders beside this one carry a place in an order where
+    it does: at least two of them and at least half, no place twice, and
+    written "01", "02" or counted from the start."""
+    if tree is None:
+        return False
+    names = [name for name in tree.beside(str(folder)) if not is_disc_folder(name)]
+    places = [found for found in (place(name) for name in names) if found is not None]
+    if len(places) < 2 or len(places) * 2 < len(names) or len(set(int(found) for found in places)) != len(places):
+        return False
+    padded = all(len(found) >= 2 and found.startswith("0") for found in places if int(found) < 10)
+    return (padded and any(int(found) < 10 for found in places)) or min(int(found) for found in places) <= 1
+
+
+def _level_is_a_shelf(tree: Optional[FolderTree], folder: Path) -> bool:
+    """Whether the folders beside this one hold records that name somebody
+    else in front ("Marlow Finch - Glass Harbor" in "From Dave"): two or
+    more such, at least half of what they hold, and not all the same
+    somebody. Then these folders are shelves, not artists."""
+    if tree is None:
+        return False
+    parent = str(folder.parent)
+    kept = (parent, "shelf-level")
+    if kept not in tree.memo:
+        firsts = []
+        total = 0
+        for name in tree.beside(str(folder))[:_FOLDERS_AROUND]:
+            own = _name_key(_artist_folder_name(name))
+            for record in tree.folders_in(os.path.join(parent, name)):
+                if is_disc_folder(record):
+                    continue
+                total += 1
+                cut = _naming_fields(_folder_fields(record)[3])
+                if len(cut) >= 2 and own not in {_name_key(cut[0]), _name_key(cut[-1])}:
+                    firsts.append(_name_key(cut[0]))
+        tree.memo[kept] = len(firsts) >= 2 and len(firsts) * 2 >= total and len(set(firsts)) >= 2
+    return tree.memo[kept]
+
+
+def _unsorted_name(name: str) -> str:
+    """ "Finch, Marlow" as it is said: "Marlow Finch"."""
+    people = []
+    for person in re.split(r"\s+&\s+", name):
+        last, _, first = person.partition(",")
+        people.append(f"{first.strip()} {last.strip()}".strip())
+    return " & ".join(people)
+
+
+def parse_folders(
+    file_path: str,
+    base_path: Optional[str] = None,
+    context: Optional[FolderContext] = None,
+    known_artist=None,
+) -> FolderParts:
+    """What the folders a file sits in say: artist, album, year and disc.
+
+    Walking up from the file: disc folders give the disc; the first folder
+    that names something is the record, and the next one above it that
+    names something is the artist. Shelves are stepped over: folders with
+    a generic name ("Music", "Albums", "Lossless"), a genre's name, a
+    letter their child begins with, a year or a decade. Nothing at or
+    above the library root is read.
+
+    The record's folder is cut into fields like a file's name: "Artist -
+    Album", "Artist - 2004 - Album", "2004 - Album", "Album (2004) [FLAC]".
+    A field that repeats the artist's folder goes; one that is a year is
+    the year; what is left is the album. Where a name can be read two ways
+    the evidence decides: `known_artist` (what the tags or the file's name
+    already gave: a name, or several ways of writing it), what the tagged
+    files in the folder say, the artists the
+    library has, and how the folders beside it are named.
+
+    A folder straight under the library that holds only files may be a
+    record or an artist's loose songs. It is the artist's when something
+    says so (it carries the known artist's name, holds album folders, the
+    library knows the name, it is filed on a letter shelf, or the folders
+    beside it are artists' and its files are not numbered); otherwise it
+    stays the record and is offered as `possible_artist`.
+    """
+    path = Path(file_path)
+    folders = list(path.parents)[:-1]  # nearest first, root excluded
+    inside_library = False
+
+    if base_path:
+        depth = _depth_below(path, base_path)
+        if depth is None:
+            depth = len(folders)
+        else:
+            inside_library = True
+        folders = folders[:depth]
+
+    entries = [(folder, _as_written(_nfc(folder.name))) for folder in folders if folder.name]
+    tree = context.tree if context else None
+    known = context.known if context else None
+
+    if any(name.casefold() in ("ipod_control", "ipod control") for _folder, name in entries):
+        # A player's own store: folders and names it made up for itself.
+        entries = []
+
+    # --- disc folders, nearest the file ---
+    disc_number = None
+    while entries and is_disc_folder(entries[0][1]):
+        disc_number = disc_number or disc_folder_number(entries[0][1])
+        entries.pop(0)
+
+    # --- the folders that name something, shelves stepped over ---
+    named: list[Tuple[Path, str]] = []
+    various = False
+    year = None
+    loose_songs = False      # the file sits on an artist's "Singles" shelf
+    filed_by_letter = False  # the nearest naming folder stands on a letter shelf
+    loose_shelf = False      # the nearest naming folder stands on a "Non-Album" shelf
+    playlist = False         # ... or on a shelf of playlists
+    for position, (folder, name) in enumerate(entries):
+        if len(named) >= 2:
+            break
+        lowered = " ".join(name.strip().casefold().split())
+        below = named[-1][1] if named else None
+        has_above = any(
+            not _names_nothing(other, inside_library) and not is_various_name(other)
+            for _folder, other in entries[position + 1:]
+        )
+        if is_various_name(name):
+            various = True
+            break
+        if not named and _DEVICE_COUNTER.match(name.strip()):
+            # "H6/FOLDER01/ZOOM0001", "iPod_Control/Music/F00": the folders a
+            # device counts its files into. Nothing here or above is a name.
+            break
+        if named and name == named[-1][1] and len(_folder_fields(name)[3]) >= 2:
+            # "Marlow Finch - Glass Harbor/Marlow Finch - Glass Harbor": an
+            # archive unpacked into a folder of its own name.
+            continue
+        if (
+            not named
+            and lowered in _PARTS_OF_A_RECORD
+            and tree is not None
+            and tree.holds_songs(str(folder.parent))
+        ):
+            # "Glass Harbor/Bonus Tracks": more of the record whose songs
+            # lie in the folder above.
+            continue
+        if not named and lowered.strip("[]() ") in _NO_RECORD_NAMES:
+            # "Artist/Unknown Album/Song.mp3". (One with the day it was
+            # ripped on it, "Unknown Album (3-14-2009 6-22-41 PM)", stays a
+            # record: it is one disc's songs, and that keeps them together.)
+            loose_songs = True
+            continue
+        if len(named) == 1 and lowered in _SHELVES_OF_LOOSE_SONGS and not has_above:
+            loose_shelf = True
+            continue
+        if len(named) == 1 and lowered in _PLAYLIST_SHELVES:
+            playlist = True
+            continue
+        if len(lowered.split()) >= 2 and _format_bracket_year(name)[0]:
+            # "MP3 320", "FLAC 24-96": the same record in another format.
+            continue
+        if lowered in _COMPILATION_SHELVES and below:
+            various = True
+            continue
+        if (
+            _is_kind_of_music(name)
+            and not (known is not None and name in known)
+            and tree is not None
+            and _kinds_of_music_beside(tree, folder, inside_library)
+        ):
+            # "Krautrock" beside "Ambient" and "Jazz": the library is
+            # filed by kind of music, and this is one of its shelves.
+            continue
+        if lowered in _SHELVES_OF_ARTISTS:
+            if len(named) == 1:
+                filed_by_letter = True
+            continue
+        if lowered in _GENERIC_FOLDERS or (not inside_library and lowered in _MOUNT_FOLDERS):
+            if not named and lowered in _ARTIST_SHELVES:
+                loose_songs = True
+            continue
+        if lowered in _GENERIC_UNLESS_UNDER_AN_ARTIST and (below or not has_above):
+            continue
+        if below:
+            if lowered in _ARTIST_SHELVES and has_above:
+                continue
+            if _YEAR_TEXT.match(lowered):
+                if len(named) == 1:
+                    year = year or int(lowered)
+                continue
+            if _DECADE_SHELF.match(lowered):
+                continue
+            if _is_index_shelf(name, below):
+                if len(named) == 1:
+                    filed_by_letter = True
+                continue
+            if _name_key(name) in _GENRE_KEYS and not (known is not None and name in known):
+                continue
+            if lowered in _RELEASE_KIND_SHELVES and not has_above and not (known is not None and name in known):
+                # "ep/Marlow Finch - Glass Harbor": filed by what kind of
+                # release it is.
+                continue
+        named.append((folder, name))
+
+    if len(named) >= 2 and not disc_number:
+        # "Glass Harbor (2004)/Glass Harbor - CD1": the record's name again
+        # with a disc on it is a disc of the record above. "Glass Harbor
+        # (2004)/Marlow Finch - Glass Harbor": a folder that says again
+        # what the two above it say is no record of its own.
+        inner, _year, inner_disc, inner_fields = _folder_fields(named[0][1])
+        outer = _folder_fields(named[1][1])[0]
+        position = next(index for index, entry in enumerate(entries) if entry[0] == named[1][0])
+        peeled = [named[1]]
+        peeled_various = False
+        for folder, name in entries[position + 1:]:
+            lowered = " ".join(name.strip().casefold().split())
+            if is_various_name(name):
+                peeled_various = True
+                break
+            if _names_nothing(name, inside_library) or _name_key(name) in _GENRE_KEYS or _is_index_shelf(name, peeled[0][1]):
+                continue
+            if _YEAR_TEXT.match(lowered) or _DECADE_SHELF.match(lowered):
+                continue
+            peeled.append((folder, name))
+            break
+        above = {_name_key(outer)}
+        if len(peeled) > 1:
+            above.add(_name_key(_artist_folder_name(peeled[1][1])))
+        inner_keys = {_name_key(field) for field in inner_fields if not _YEAR_TEXT.match(field)} - {""}
+        same_with_disc = bool(inner_disc) and bool(_name_key(inner)) and _name_key(inner) == _name_key(outer)
+        said_again = len(inner_keys) >= 2 and _name_key(outer) in inner_keys and inner_keys <= above
+        outer_names = _naming_fields(_folder_fields(named[1][1])[3])
+        if not inner_disc and len(outer_names) >= 2 and len(inner_keys) == 1 and inner_keys <= {
+            _name_key(field) for field in outer_names
+        }:
+            # "Marlow Finch - Glass Harbor/Glass Harbor": the folder inside
+            # says one of the two names again.
+            said_again = True
+        if same_with_disc or said_again:
+            disc_number = inner_disc
+            named = peeled
+            various = various or peeled_various
+
+    artist = None
+    album = None
+    possible_artist = None
+
+    if loose_songs and named:
+        # "Artist/Singles/Song.mp3".
+        return FolderParts(
+            artist=named[0][1].strip(), album=None, year=None, disc_number=disc_number, various=various, own_folder=True
+        )
+    if loose_shelf and len(named) == 1:
+        # "Non-Album/Artist/Song.mp3".
+        return FolderParts(
+            artist=_artist_folder_name(named[0][1]), album=None, year=None, disc_number=disc_number, own_folder=True
+        )
+    if playlist and len(named) == 1:
+        # "Playlists/Sunday Morning/001 - Artist - Song.mp3".
+        return FolderParts(artist=None, album=None, year=None, disc_number=disc_number, playlist=True)
+
+    own_folder = False
+    if len(named) > 1:
+        artist = _artist_folder_name(named[1][1])
+        own_folder = True
+        if _SORT_NAME.match(artist) and _folders_beside_agree(tree, named[1][0], lambda name: bool(_SORT_NAME.match(name))):
+            # "Finch, Marlow" beside "Vale, Ada": a shelf of names written
+            # the way they are sorted.
+            artist = _unsorted_name(artist)
+
+    if named:
+        record_folder, record_name = named[0]
+        whole, folder_year, suffix_disc, fields = _folder_fields(record_name)
+        disc_number = disc_number or suffix_disc
+        year = folder_year or year
+
+        given = (known_artist,) if isinstance(known_artist, str) else tuple(known_artist or ())
+        known_keys = {_name_key(name) for name in given} - {""}
+        tag_artists = {_name_key(name) for name in (context.tag_artists if context else ())} - {""}
+
+        def is_known(field: str) -> bool:
+            key = _name_key(field)
+            return bool(key) and (
+                key in known_keys or key in tag_artists or _SEEDED_NAMES.has(key) or (known is not None and known.has(key))
+            )
+
+        def beside_agree(test: Callable[[str], bool]) -> bool:
+            return _folders_beside_agree(tree, record_folder, test)
+
+        # A label's number for the record, on its folder: in square
+        # brackets in front, or as the first of three names.
+        numbered_by_a_label = False
+        fronted = _leading_bracket(_plain_marks(record_name.strip()))
+        if fronted and fronted[2] == "[" and (_RELEASE_ID.match(fronted[0].strip()) or _CATALOGUE_FIELD.match(fronted[0].strip())):
+            numbered_by_a_label = True
+        if len([field for field in fields if not _YEAR_TEXT.match(field)]) >= 3 and (
+            _CATALOGUE_FIELD.match(fields[0]) and not is_known(fields[0])
+        ):
+            # "HBR027 - Marlow Finch - Glass Harbor": the number a label
+            # files it under.
+            fields = tuple(fields[1:])
+            numbered_by_a_label = True
+        if fields and not is_known(fields[0]):
+            def place_field(name: str) -> Optional[str]:
+                cut = _folder_fields(name)[3]
+                return cut[0] if len(cut) >= 2 and _ORDINAL_FIELD.match(cut[0]) else None
+
+            def place_lead(name: str) -> Optional[str]:
+                cut = _folder_fields(name)[3]
+                led = _ORDINAL_LEAD.match(cut[0]) if cut else None
+                return led.group(1) if led else None
+
+            first = fields[0]
+            led = _ORDINAL_LEAD.match(first)
+            if len(fields) >= 2 and _ORDINAL_FIELD.match(first) and not _is_version_text(fields[1]):
+                # "01 - Glass Harbor", "02 - Low Tide": the order somebody
+                # keeps an artist's records in. ("311 - Music" is a band's
+                # name: nothing above it, nothing beside it counted so.)
+                if (
+                    (len(first) >= 2 and first.startswith("0"))
+                    or artist
+                    or len(fields) >= 3
+                    or _numbered_in_a_row(tree, record_folder, place_field)
+                ):
+                    fields = tuple(fields[1:])
+            elif led and not is_known(led.group("rest")) and _numbered_in_a_row(tree, record_folder, place_lead):
+                # "03 Marlow Finch - Glass Harbor" beside "04 Ada Vale - Low
+                # Tide": the same, with no mark after the number.
+                fields = (led.group("rest").strip(),) + tuple(fields[1:])
+
+        if len(fields) == 1 and not artist:
+            # One name with no separator a name is cut at. It may still be
+            # two: "[Marlow Finch] Glass Harbor", "Marlow Finch-Glass
+            # Harbor". Only where something knows one half as an artist, or
+            # the folders beside it begin the same way.
+            halves = None
+            # Ways a name is written that only a known artist's name
+            # shows: "Glass Harbor (Marlow Finch)", "Glass Harbor by Marlow
+            # Finch", "Marlow Finch 2004 Glass Harbor".
+            closing = _trailing_bracket(fields[0])
+            worded = _TITLE_BY.match(fields[0])
+            dated_inside = _YEAR_BETWEEN_WORDS.match(fields[0])
+            if closing and is_known(closing[1]):
+                fields = (closing[1].strip(), closing[0].strip())
+            elif worded and is_known(worded.group("artist")):
+                fields = (worded.group("artist").strip(), worded.group("title").strip())
+            elif dated_inside and is_known(dated_inside.group("head")):
+                fields = (dated_inside.group("head").strip(), dated_inside.group(2), dated_inside.group("rest").strip())
+            bracketed = _leading_bracket(fields[0]) if len(fields) == 1 else None
+            unsaid = False
+            if bracketed and not _YEAR_TEXT.match(bracketed[0].strip()):
+                halves = (bracketed[0].strip(), bracketed[1].strip())
+                # "[Marlow Finch] Glass Harbor": with nothing else to say who
+                # plays, a name in square brackets in front of a record's is
+                # whose it is; a format, a shelf or a number is not a name.
+                unsaid = (
+                    bracketed[2] != "("
+                    and not known_keys
+                    and not tag_artists
+                    and bool(_LETTER_WORD.search(halves[0]))
+                    and not _format_bracket_year(halves[0])[0]
+                    and not _RELEASE_ID.match(halves[0])
+                    and not _is_genre_label(halves[0])
+                    and not _names_nothing(halves[0], inside_library)
+                )
+            elif len(fields) == 1:
+                dash = _LETTER_DASH.search(fields[0]) if len(_LETTER_DASH.findall(fields[0])) == 1 else None
+                if dash and re.search(r"\s", fields[0]):
+                    halves = (fields[0][: dash.start()].strip(), fields[0][dash.end():].strip())
+            if halves and halves[0] and halves[1]:
+                head_key = _name_key(halves[0])
+
+                def begins_alike(name: str) -> bool:
+                    text = _folder_fields(name)[0]
+                    led = _leading_bracket(text)
+                    start = led[0] if led else text
+                    return _name_key(start[: len(halves[0]) + 2]).startswith(head_key) and _name_key(text) != head_key
+
+                if is_known(halves[0]) or beside_agree(begins_alike) or unsaid:
+                    fields = (halves[0], halves[1])
+
+        if len(fields) >= 2 and not artist:
+            # "2004 Marlow Finch - Glass Harbor": the year, where the rest of
+            # the field is a known artist or the folders beside it are
+            # dated the same way.
+            dated = _YEAR_PREFIX_BARE.match(fields[0])
+            if dated and not is_known(fields[0]):
+                rest = dated.group("rest").strip()
+                if is_known(rest) or beside_agree(
+                    lambda name: bool(_YEAR_PREFIX_BARE.match((_folder_fields(name)[3] or ("",))[0]))
+                ):
+                    fields = (rest,) + tuple(fields[1:])
+                    year = year or int(dated.group(1))
+
+        years = [index for index, field in enumerate(fields) if _YEAR_TEXT.match(field)]
+        texts = [index for index in range(len(fields)) if index not in years]
+        artist_field = None
+
+        if artist:
+            artist_key = _name_key(artist)
+            only = fields[texts[0]] if len(texts) == 1 else ""
+            if len(only) > len(artist) and _name_key(only[: len(artist)]) == artist_key:
+                # The artist's name again, and a mark no name has in it:
+                # "Marlow Finch_Glass Harbor", "Marlow Finch 2004 Glass
+                # Harbor". ("Marlow Finch II" is a record.)
+                after = only[len(artist):]
+                marked = re.match(r"^\s*_+\s*(\S.*)$", after)
+                dated_after = re.match(r"^\s+((?:19|20)\d{2})\s+(\S.*)$", after)
+                said = None
+                if marked:
+                    said = (artist, marked.group(1).strip())
+                elif dated_after:
+                    said = (artist, dated_after.group(1), dated_after.group(2).strip())
+                if said:
+                    fields = tuple(fields[: texts[0]]) + said + tuple(fields[texts[0] + 1:])
+                    years = [index for index, field in enumerate(fields) if _YEAR_TEXT.match(field)]
+                    texts = [index for index in range(len(fields)) if index not in years]
+            if len(fields) >= 2:
+                artist_field = next((index for index in texts if _name_key(fields[index]) == artist_key), None)
+            if artist_field is None and len(texts) >= 2 and not is_known(artist) and numbered_by_a_label:
+                # "Harrow Records/HBR027 - Marlow Finch - Glass Harbor": a
+                # record filed under a label's number says itself whose it
+                # is, and stands on the label's shelf.
+                artist = None
+                own_folder = False
+            if artist and artist_field is None and len(texts) >= 2 and not is_known(artist):
+                vouched = next((index for index in (texts[0], texts[-1]) if is_known(fields[index])), None)
+                if vouched is not None:
+                    # "From Dave/Marlow Finch - Glass Harbor", and the files
+                    # or the library know Marlow Finch: the record's own
+                    # folder says whose it is, and the one above is a shelf.
+                    artist, artist_field, own_folder = fields[vouched].strip(), vouched, False
+            if artist and artist_field is None and len(texts) >= 2 and not is_known(artist):
+                # "Rips/Marlow Finch - Glass Harbor" beside "Rips/Ada Vale -
+                # Low Tide": the folder above is a shelf of records by
+                # different people, not an artist. So it is where the
+                # folders beside it hold records named that way.
+                def first_of(name: str) -> Optional[str]:
+                    named_fields = _naming_fields(_folder_fields(name)[3])
+                    return _name_key(named_fields[0]) if len(named_fields) >= 2 else None
+
+                beside = [first_of(name) for name in (tree.beside(str(record_folder)) if tree else ())]
+                firsts = [first for first in beside if first]
+                if (len(firsts) >= 2 and len(firsts) * 2 >= len(beside) and len(set(firsts)) >= 2) or (
+                    inside_library and _level_is_a_shelf(tree, record_folder.parent)
+                ):
+                    artist = None
+                    own_folder = False
+        said_various = [index for index in texts if is_various_name(fields[index])]
+        if said_various and len(texts) > len(said_various):
+            # "VA - Ibiza Annual", "Ibiza Annual - Various Artists".
+            various = True
+            texts = [index for index in texts if index not in said_various]
+            if artist and _name_key(artist) not in known_keys and not own_folder:
+                artist = None
+        elif not artist and len(texts) >= 2:
+            first, last = texts[0], texts[-1]
+            if not _names_nothing(fields[first], inside_library):
+                evidence_first = is_known(fields[first]) or (
+                    tree is not None
+                    and _folders_beside_agree(
+                        tree,
+                        record_folder,
+                        lambda name: (_folder_fields(name)[3] or ("",))[0].casefold() == fields[first].casefold()
+                        and len(_folder_fields(name)[3]) >= 2,
+                    )
+                )
+                evidence_last = is_known(fields[last])
+                files_have_artists = bool(known_keys or tag_artists)
+                if evidence_first:
+                    artist_field = first
+                elif evidence_last:
+                    # "Glass Harbor - Marlow Finch".
+                    artist_field = last
+                elif not files_have_artists and not various and not _SOUNDTRACK_FIELD.match(fields[last].strip()):
+                    # Nothing says: "Artist - Album" is how it is written.
+                    # (Not on a shelf of records by many people, and not
+                    # "Port Aldry - Original Motion Picture Soundtrack":
+                    # those are a record's whole name.)
+                    artist_field = first
+                # else: the files have artists and none is in this name, so
+                # the dash is in the record's title.
+                if artist_field is not None:
+                    artist = fields[artist_field].strip()
+        elif not artist and len(texts) == 1 and years and (is_known(fields[texts[0]]) or folder_year):
+            # "Taylor Swift - 1989": the number is the record. So it is in
+            # "Marlow Finch - 1957 (2003)", where the year is written too.
+            artist_field = texts[0]
+            artist = fields[artist_field].strip()
+
+        parts = [fields[index] for index in texts if index != artist_field]
+        if parts:
+            album = " - ".join(parts)
+            if years:
+                year = year or int(fields[years[0]])
+        elif years:
+            # Nothing left but a number: that is the record's name.
+            album = fields[years[0]]
+        else:
+            album = whole or None
+
+        if album:
+            # "2004 Low Tide Season": the year, when the records beside it
+            # are filed that way too, or the tags call it "Low Tide Season".
+            bare = _YEAR_PREFIX_BARE.match(album)
+            if bare and not year:
+                rest = bare.group("rest").strip()
+                tag_albums = {_name_key(name) for name in (context.tag_albums if context else ())}
+                if _name_key(rest) in tag_albums or _folders_around_agree(
+                    tree, record_folder, lambda name: bool(_YEAR_PREFIX_BARE.match(_album_field(name))), base_path, "year-first"
+                ):
+                    album, year = rest, int(bare.group(1))
+            trailing = _YEAR_SUFFIX_BARE.match(album) if not year else None
+            if trailing:
+                # "Low Tide Season 2004", likewise.
+                rest = trailing.group("rest").strip()
+                tag_albums = {_name_key(name) for name in (context.tag_albums if context else ())}
+                if _name_key(rest) in tag_albums or _folders_around_agree(
+                    tree, record_folder, lambda name: bool(_YEAR_SUFFIX_BARE.match(_album_field(name))), base_path, "year-last", 3
+                ):
+                    album, year = rest, int(trailing.group(2))
+
+        lowered = " ".join((album or "").casefold().strip(_EDGE_MARKS).split())
+        if album and is_various_name(album):
+            various = True
+            album = None
+        elif lowered in _GENERIC_FOLDERS or (not inside_library and lowered in _MOUNT_FOLDERS):
+            album = None
+        elif lowered in _GENERIC_UNLESS_UNDER_AN_ARTIST and not artist:
+            album = None
+        elif album and not artist and not various and artist_field is None:
+            # A folder with nothing above it that names an artist: a record,
+            # or an artist's own folder.
+            def somebody_elses(name: str) -> bool:
+                cut = _naming_fields(_folder_fields(name)[3])
+                return len(cut) >= 2 and _name_key(album) not in {_name_key(cut[0]), _name_key(cut[-1])}
+
+            inside = [name for name in (context.subfolders if context else ()) if not is_disc_folder(name)]
+            holds_albums = any(not somebody_elses(name) for name in inside)
+            if inside and not holds_albums and _name_key(album) not in known_keys and not (known is not None and album in known):
+                # "From Dave/Marlow Finch - Glass Harbor" and a loose song
+                # beside it: a shelf of other people's records. It is no
+                # artist, and no record either.
+                album = None
+            elif (
+                _name_key(album) in known_keys
+                or holds_albums
+                or (known is not None and album in known)
+                or filed_by_letter
+                or (_level_holds_artists(tree, record_folder, inside_library) and not _numbered_like_a_record(context))
+            ):
+                artist, album, year = album, None, None
+                own_folder = True
+            else:
+                possible_artist = album
+
+    return FolderParts(
+        artist=artist,
+        album=album,
+        year=year if album else None,
+        disc_number=disc_number,
+        various=various,
+        possible_artist=possible_artist,
+        own_folder=own_folder and bool(artist),
+    )
 
 
 def extract_metadata_from_folders(
     file_path: str, base_path: Optional[str] = None
 ) -> Tuple[Optional[str], Optional[str]]:
-    """(artist, album) from the folders a file sits in.
-
-    The nearest folder that is not a disc folder is the album; its parent
-    is the artist. Neither may be the library root itself (or anything
-    above it), and a folder with a generic name ("Music", "Lossless")
-    names nothing. The album folder's "Artist - " prefix, if it repeats
-    the artist, is dropped.
-    """
-    path = Path(file_path)
-    folders = list(path.parents)[:-1]  # nearest first, root excluded
-
-    if base_path:
-        try:
-            base = Path(base_path).resolve()
-            depth = len(path.resolve().relative_to(base).parts) - 1
-        except (ValueError, OSError):
-            depth = len(folders)
-        folders = folders[:depth]
-
-    names = [folder.name for folder in folders if folder.name]
-    album_folder = None
-    artist_folder = None
-    for index, name in enumerate(names):
-        if is_disc_folder(name):
-            continue
-        album_folder = name
-        if index + 1 < len(names):
-            artist_folder = names[index + 1]
-        break
-
-    artist = None
-    if artist_folder and artist_folder.strip().lower() not in _GENERIC_FOLDERS:
-        artist = artist_folder.strip()
-
-    album = None
-    if album_folder:
-        album = clean_folder_name(album_folder)
-        if album.lower() in _GENERIC_FOLDERS:
-            album = None
-        elif artist and album.lower().startswith(artist.lower() + " - "):
-            album = album[len(artist) + 3:].strip() or album
-
-    return artist, album
+    """(artist, album) from the folders a file sits in; see `parse_folders`."""
+    parts = parse_folders(file_path, base_path)
+    return parts.artist, parts.album

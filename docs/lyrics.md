@@ -17,7 +17,7 @@ In order of precedence, highest first:
    words outrank every other source and are never overwritten by a scan.
 2. **Inside the file.** The lyrics tags the tagging tools write: `USLT` and
    timed `SYLT` in MP3/WAV/AIFF, `©lyr` in M4A, `LYRICS` / `UNSYNCEDLYRICS` in
-   FLAC, Ogg and Opus. LRC text inside any of them is understood as timed.
+   FLAC, Ogg and Opus, `WM/Lyrics` in WMA. LRC text inside any of them is understood as timed.
 3. **A sidecar file.** `Song.lrc` or `Song.txt` beside `Song.flac`, the
    convention Plex, Jellyfin and Navidrome share. The folder watcher notices
    a new one and the nightly scan picks up a changed one.

@@ -39,7 +39,8 @@ cleanly.
 down to what a weak mobile signal can carry, or passthrough for originals. A
 FLAC can also go out as lossless HLS, its own frames in segments and nothing
 re-encoded, so it starts at once on a player that cannot play a FLAC as it
-arrives. Gapless queueing, shuffle that keeps your current track, repeat,
+arrives. AIFF and WMA files, which no browser plays, are converted once and
+played as FLAC and AAC. Gapless queueing, shuffle that keeps your current track, repeat,
 and a queue you can reorder. Seeking works over a reverse proxy, which is less
 common than it should be.
 
@@ -189,7 +190,8 @@ by name later.
    person making its first admin is the one running it. With none set, the
    page says so and no account can be made.
 2. **Settings → Scan library now.** A large library takes a while; watch the
-   counts in the sidebar and refresh.
+   counts in the sidebar and refresh. What the scan makes of tags, file
+   names and folders is in [How Adjacent reads your library](docs/library-scan.md).
 3. Play something to confirm the music mount and transcoding both work.
 4. Under **Settings → Automation**, tick **Enable daily scan** and **Watch
    folder for new files**. **Generate lyrics** is there too, off by default:
@@ -197,6 +199,10 @@ by name later.
    default: the server listens to each track so radio can hear what it sounds like; see
    [Audio analysis](docs/audio-analysis.md). Genres and similar artists are fetched nightly from
    MusicBrainz and ListenBrainz with no key and no account; see [Music data](docs/music-data.md).
+   **Fill gaps from MusicBrainz** is off by default: for files that carry no names at all
+   (a disc ripped as "Track 01" to "Track 12") it looks the record up, fills only what the
+   files do not say, and lists every change so it can be put back; see
+   [How Adjacent reads your library](docs/library-scan.md#filling-in-what-the-files-do-not-say).
    The watcher imports a new file seconds after it
    finishes copying; the nightly scan is the safety net for anything it
    could not see (details in the operating notes).
@@ -220,6 +226,9 @@ size — is in **[Operating notes](docs/deploy/operating-notes.md)**.
 - **[Going multi-user](docs/multi-user.md)** — add Postgres to the stack and
   migrate in place from the Settings screen. Everyone gets their own
   playlists, likes, history and recommendations against the shared library.
+- **[How Adjacent reads your library](docs/library-scan.md)** — what a
+  scan takes from tags, file names and folders, how albums are put together,
+  and what to do after an update.
 - **[Backing up](docs/backing-up.md)** — what the server saves for you every
   night, what to copy, and how to restore on SQLite or Postgres.
 - **[Local development](docs/development.md)** — running the API and the web
@@ -278,9 +287,21 @@ size — is in **[Operating notes](docs/deploy/operating-notes.md)**.
   are credited, the row names both, and the guest gets a page with that one
   track on it. Edit the tag if the credit is wrong.
 - **A compilation or soundtrack shows as one album per performer.** The
-  files have no album-artist tag. Set it ("Various Artists", or the
-  composer) and the next scan files them as one record; files without the
-  tag group on their track artist, as before.
+  files have no album-artist tag. The scan now works it out from the folder
+  (one artist with most of the album, or Various Artists) on its next run;
+  setting the tag ("Various Artists", or the composer) settles it for good.
+- **Titles, artists or albums are still wrong after an update.** A scan
+  fills in what was missing but does not rename what is already there.
+  **Settings → Library → Read every file again** does, and keeps anything
+  you changed by hand. See
+  [How Adjacent reads your library](docs/library-scan.md).
+- **Names come out as "ÆßÀïÏã".** The tags are in an old code page. Name it
+  with `LEGACY_TAG_ENCODING` (see the same page).
+- **An album is all "Track 01", "Track 02" with no artist.** The files say
+  nothing. Tick **Settings → Automation → Fill gaps from MusicBrainz after
+  each scan**, save, and press **Look up now**: a disc MusicBrainz knows by
+  its track lengths gets its names, and the list under the switch shows
+  every change with a **Put back** beside it.
 - **`.m4a` files imported with no tags.** Fixed in October 2026; the next
   scan re-reads them. Nothing to do.
 - **The backend restarts forever, or `/api/health` says `degraded`.** The

@@ -35,6 +35,7 @@ def settings_response(settings: AppSetting) -> dict:
         "audio_analysis_time": settings.audio_analysis_time or AUDIO_DEFAULT_TIME,
         "music_data_enabled": settings.music_data_enabled is not False,
         "music_data_time": settings.music_data_time or MUSIC_DATA_DEFAULT_TIME,
+        "lookup_enabled": bool(settings.lookup_enabled),
     }
 
 
@@ -57,6 +58,7 @@ def get_or_create_settings(db: Session) -> AppSetting:
         audio_analysis_time=None,
         music_data_enabled=True,
         music_data_time=None,
+        lookup_enabled=False,
     )
 
     db.add(settings)
@@ -105,6 +107,8 @@ def update_settings(
         settings.music_data_enabled = payload.music_data_enabled
     if payload.music_data_time is not None:
         settings.music_data_time = payload.music_data_time or None
+    if payload.lookup_enabled is not None:
+        settings.lookup_enabled = payload.lookup_enabled
 
     db.commit()
     db.refresh(settings)

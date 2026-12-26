@@ -270,6 +270,11 @@ def test_a_file_landing_in_the_watched_folder_is_imported(client, db_session_fac
         assert found.file_size == len(data), "imported whole, not mid-copy"
         assert found.title
 
+        # The scan settles spellings, album artists and covers after the row
+        # is written, so the watcher hears of the import a moment later.
+        deadline = time.time() + 10
+        while fw.get_watch_status()["last_import_at"] is None and time.time() < deadline:
+            time.sleep(0.05)
         status = fw.get_watch_status()
         assert status["last_import_at"] is not None
         assert status["last_added"] == 1

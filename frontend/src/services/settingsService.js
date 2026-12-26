@@ -24,6 +24,9 @@ export function toAppSettings(data) {
     // Music data is on by default too.
     music_data_enabled: data.music_data_enabled !== false,
     music_data_time: data.music_data_time || "02:00",
+    // Filling gaps from MusicBrainz is off unless the admin switches it on:
+    // it sends album and artist names. An older server reads as off.
+    lookup_enabled: Boolean(data.lookup_enabled),
   };
 }
 
@@ -46,6 +49,7 @@ export async function saveSettings(settings) {
     audio_analysis_time: settings.audio_analysis_time || null,
     music_data_enabled: settings.music_data_enabled !== false,
     music_data_time: settings.music_data_time || null,
+    lookup_enabled: Boolean(settings.lookup_enabled),
   });
 
   return toAppSettings(data);
@@ -57,12 +61,17 @@ export async function saveSettings(settings) {
  * Starts a background scan; resolves to { started, reason }. The scan itself can run
  * for a long time on a big library — poll getScanProgress() to follow it.
  */
-export function scanLibrary(limit = 100000) {
-  return apiClient.post("/api/scan", undefined, { params: { limit }, noStore: true });
+export function scanLibrary(limit = 100000, { reread = false } = {}) {
+  // `reread` reads every known file again with the current reader (API 27);
+  // an older server ignores it and runs an ordinary scan.
+  const params = reread ? { limit, reread: true } : { limit };
+  return apiClient.post("/api/scan", undefined, { params, noStore: true });
 }
 
 /** In-memory on the server: { is_running, files_seen, added, last_result, error,
- * source, folders } plus `watch`, the folder watcher's state (see watchStatus.js). */
+ * source, folders, reread, summary } plus `watch`, the folder watcher's state
+ * (see watchStatus.js). `summary` is what the last scan did beyond adding
+ * tracks: { reread, healed, topped_up, copies_skipped, regrouped, covers, … }. */
 export function getScanProgress(options) {
   return apiClient.get("/api/scan/progress", { ...options, noStore: true });
 }

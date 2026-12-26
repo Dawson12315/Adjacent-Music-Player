@@ -16,6 +16,11 @@ class TrackResponse(BaseModel):
     # the track artist. What the album the track belongs to is filed under.
     album_artist: Optional[str] = None
     file_path: str
+    # The kind of file a client is handed at Original quality, without its
+    # dot. The file's own extension, except for a file no player takes as it
+    # is: an AIFF says "flac" and a WMA "m4a" (or "flac" when it is a
+    # lossless one), because that is what the server converts it to.
+    file_ext: Optional[str] = None
     artwork_path: Optional[str] = None
     album_artwork_path: Optional[str] = None
     artist_artwork_path: Optional[str] = None
@@ -27,6 +32,8 @@ class TrackResponse(BaseModel):
     duration_seconds: Optional[float] = None
     track_number: Optional[int] = None
     disc_number: Optional[int] = None
+    # The year the record came out, where the file or its folder says.
+    year: Optional[int] = None
     # What the audio says (services/track_flags.py): vocal | instrumental,
     # the vocals' language, explicit | clean. Null is "not known".
     vocal_state: Optional[str] = None

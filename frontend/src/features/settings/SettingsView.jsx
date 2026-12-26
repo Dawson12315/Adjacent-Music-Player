@@ -9,6 +9,7 @@ import { describeWatch } from "./watchStatus";
 import { LyricsGenerationCard } from "./LyricsGenerationCard";
 import { AudioAnalysisCard } from "./AudioAnalysisCard";
 import { MusicDataCard } from "./MusicDataCard";
+import { LookupCard } from "./LookupCard";
 import { useAuth } from "../../contexts/AuthContext";
 import { useLibrary } from "../../contexts/LibraryContext";
 import { useNotifications } from "../../contexts/NotificationContext";
@@ -44,8 +45,12 @@ export function SettingsView() {
 
   const watchLine = describeWatch(scanProgress?.watch, { wanted: settings.watch_enabled });
 
+  // Counts the saves, for a card whose server side changes with one.
+  const [savedCount, setSavedCount] = useState(0);
+
   async function handleSave() {
     await save();
+    setSavedCount((count) => count + 1);
     refreshProgress();
     // The watcher takes a moment to report "watching" after it starts.
     window.setTimeout(refreshProgress, 2000);
@@ -67,6 +72,18 @@ export function SettingsView() {
       await startScan();
     } catch (error) {
       notify(error.message || "Failed to start the library scan.");
+    }
+  }
+
+  async function handleReread() {
+    if (isScanning) return;
+
+    setConfirmAction(null);
+
+    try {
+      await startScan({ reread: true });
+    } catch (error) {
+      notify(error.message || "Failed to start reading the library again.");
     }
   }
 
@@ -189,6 +206,50 @@ export function SettingsView() {
                   {isScanning
                     ? `Scanning… ${(scanProgress?.added ?? 0).toLocaleString()} added`
                     : "Scan library now"}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="settings-card">
+            <div className="settings-card__title">Read every file again</div>
+            <div className="settings-card__text">
+              Reads the tags, file names and folders of every track again and brings its
+              title, artist, album, disc, year and cover up to what Adjacent makes of them
+              today. Anything you changed by hand in Adjacent is kept. Worth doing once
+              after an update that reads files better; on a big library it takes a while.
+            </div>
+
+            {confirmAction === "reread_library" ? (
+              <div className="settings-card__actions">
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  className="btn btn--primary"
+                  type="button"
+                  onClick={handleReread}
+                  disabled={isScanning}
+                >
+                  {isScanning ? "Reading…" : "Go ahead"}
+                </button>
+              </div>
+            ) : (
+              <div className="settings-card__actions">
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => setConfirmAction("reread_library")}
+                  disabled={isScanning}
+                >
+                  {isScanning && scanProgress?.reread
+                    ? `Reading… ${(scanProgress?.files_seen ?? 0).toLocaleString()} files`
+                    : "Read every file again"}
                 </button>
               </div>
             )}
@@ -327,6 +388,7 @@ export function SettingsView() {
           <LyricsGenerationCard settings={settings} updateField={updateField} toggleField={toggleField} />
           <AudioAnalysisCard settings={settings} updateField={updateField} toggleField={toggleField} />
           <MusicDataCard settings={settings} updateField={updateField} toggleField={toggleField} />
+          <LookupCard settings={settings} toggleField={toggleField} onLibraryChanged={refreshLibrary} savedCount={savedCount} />
         </div>
       </section>
 

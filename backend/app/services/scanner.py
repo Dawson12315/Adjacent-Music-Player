@@ -1,22 +1,46 @@
+import json
 import logging
-from stat import S_ISREG
+import re
+from datetime import datetime, timezone
 from pathlib import Path
+from stat import S_ISDIR, S_ISREG
 
 from app.db import SessionLocal
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
 from app.models.track_genre import TrackGenre
-from app.services.filename_metadata import extract_track_number_from_filename
-from app.services.metadata import extract_track_metadata
-from app.services.metadata_normalizer import normalize_primary_artist
-from app.services.musicbrainz_backfill_runner import start_musicbrainz_backfill_background
-from app.services.track_resolution import resolve_track_fields
 from app.models.track_lyrics import TrackLyrics
+from app.services.filename_metadata import (
+    FolderContext,
+    FolderTree,
+    KnownNames,
+    extract_track_number_from_filename,
+)
+from app.services.library_grouping import (
+    adopt_spellings,
+    album_folder_of,
+    fill_album_covers,
+    infer_album_artists,
+)
 from app.services.lyrics_files import is_sidecar_name, lyrics_from_file
+from app.services.metadata import extract_track_metadata
+from app.services.metadata_normalizer import (
+    normalize_album,
+    normalize_artist_name,
+    normalize_primary_artist,
+    normalize_title,
+)
+from app.services.musicbrainz_backfill_runner import start_musicbrainz_backfill_background
 from app.services.track_flags import note_lyrics_text
+from app.services.track_resolution import (
+    folder_consensus,
+    is_placeholder_artist,
+    is_placeholder_title,
+    meaningful_album,
+    meaningful_artist,
+    resolve_track_fields,
+)
 from app.utils.files import is_supported_audio_file
-import json
-from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +68,32 @@ EXCLUDED_FOLDER_NAMES = {
 # carry no tags and are re-read once.
 _PREVIOUSLY_UNREAD_SUFFIXES = (".m4a", ".mp4", ".aac")
 
+# The version of the reader. A row read by an older one is read once more as
+# a scan passes its file, for what that reader did not take (see
+# `_apply_reading`, mode "top-up"), and then carries this number.
+#   1 (or none): before 25 Dec 2026.
+#   2: the year, the disc a folder names, the compilation flag, the id a
+#      tagger wrote, and the record of where each field came from.
+SCAN_VERSION = 2
+
+# The fields a row's scan record notes: what the scanner derived, and from
+# where. A re-read replaces a field only while the row still holds the value
+# noted here; one that differs was changed by a person.
+RECORDED_FIELDS = ("title", "artist", "album", "album_artist", "track_number", "disc_number", "year")
+
+# A copy the file manager made: "Song (1).mp3", "Song - Copy.mp3", "Copy of
+# Song.mp3", "Song copy.mp3". Only a copy when the original sits beside it
+# and the two are the same bytes.
+_COPY_NAMES = (
+    re.compile(r"^(?P<base>.+?) \(\d{1,2}\)$"),
+    re.compile(r"^(?P<base>.+?) - Copy(?: \(\d{1,2}\))?$", flags=re.IGNORECASE),
+    re.compile(r"^Copy of (?P<base>.+)$", flags=re.IGNORECASE),
+    re.compile(r"^(?P<base>.+?) copy(?: \d{1,2})?$"),
+)
+# The same song kept twice, once in each: the lossless file is the one imported.
+_LOSSLESS_SUFFIXES = {".flac", ".wav", ".aiff", ".aif"}
+_LOSSY_SUFFIXES = {".mp3", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wma"}
+
 
 def is_excluded_path(relative_parts) -> bool:
     """Whether a path (as parts relative to the library root) is one the
@@ -70,51 +120,317 @@ def _looks_misread(artist, raw_artist, file_path: str) -> bool:
     text = str(artist).strip()
     if text.isdigit() and len(text) <= 3:
         return True
+    if is_placeholder_artist(text):
+        # "Unknown Artist", "<unknown>": a ripper's placeholder taken as a name.
+        return True
     if not raw_artist and file_path.lower().endswith(_PREVIOUSLY_UNREAD_SUFFIXES):
         return True
     return False
 
 
-def _refresh_track_metadata(db, track_id: int, file_path: Path, stat, base_path=None) -> bool:
-    """Re-read a file whose tags changed since it was imported.
+def _same(left, right) -> bool:
+    """Whether two values of a field are the same value: nothing is nothing
+    however it is written (None, "", 0)."""
+    if not left and not right:
+        return True
+    if isinstance(left, str) or isinstance(right, str):
+        return str(left or "").strip() == str(right or "").strip()
+    return left == right
 
-    Titles, artists and albums follow the file; edits made in Adjacent to
-    those same fields are overwritten by the tag, which is what "the file is
-    the source of truth" has to mean. Genres are left alone: the
-    music-data job adds to them, people set them by hand, and a re-read must
-    not undo either.
+
+def _loose(value) -> str:
+    return " ".join(str(value or "").casefold().split())
+
+
+def _spaced(value) -> str:
+    return " ".join(str(value or "").split())
+
+
+def record_of(fields: dict) -> dict:
+    """The scan record for freshly resolved fields."""
+    sources = fields.get("sources") or {}
+    record = {name: [sources.get(name, "none"), fields.get(name)] for name in RECORDED_FIELDS}
+    # A row holds "no album artist" as an empty string; so does its record.
+    record["album_artist"][1] = record["album_artist"][1] or ""
+    return record
+
+
+def load_record(track) -> dict | None:
+    if not track.scan_record:
+        return None
+    try:
+        record = json.loads(track.scan_record)
+    except (TypeError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _held_by_lookup(record: dict, name: str, current, sources: dict, derived) -> bool:
+    """Whether a field MusicBrainz filled in (services/metadata_lookup.py)
+    stays through a re-read: it does while the file still does not say.
+    The day a tag says, or the name or the folders give a real value, the
+    file wins, as it always does."""
+    entry = record.get(name)
+    if not (isinstance(entry, list) and entry and entry[0] == "lookup" and _same(entry[1], current)):
+        return False
+    source = sources.get(name, "none")
+    if source == "tag":
+        return False
+    if derived in (None, "", 0) or source in ("none", "filename order"):
+        return True
+    if name == "title":
+        # A ripper's "Track 05" is still no title; and the title of a name
+        # that was turned round is read the same way again, on the same
+        # guess, for as long as nothing but the order says which is which.
+        turned = record.get("artist")
+        was_a_guess = (
+            isinstance(turned, list) and len(turned) > 2 and turned[0] == "lookup"
+            and isinstance(turned[2], dict) and (turned[2].get("was") or [None])[0] == "filename order"
+        )
+        return is_placeholder_title(derived) or (was_a_guess and sources.get("artist") == "filename order")
+    return False
+
+
+def is_untouched(record: dict, field: str, current) -> bool:
+    """Whether the row still holds what the scanner put there."""
+    entry = record.get(field)
+    if not entry:
+        return True
+    if entry[0] == "edit":
+        return False
+    return _same(entry[1], current)
+
+
+_FIRST_CREDIT = re.compile(
+    r"\s*[;/&,]\s*|\s+(?:feat\.?|ft\.?|featuring|with|x|vs\.?|and)\s+|\s+[\(\[](?:feat|ft)", flags=re.IGNORECASE
+)
+
+
+def legacy_record(track, fields: dict, file_path: str) -> dict:
+    """A scan record for a row from before records were kept: for each name,
+    whether it is what a reader made of the file or what a person typed.
+
+    The reader's work when the value is what the file gives today, or what
+    its tag says (whole, or the first of several credits), or, for a file
+    with no such tag, something that can be read off its path. Anything
+    else was typed, and is marked so a re-read keeps it. Erring towards
+    "typed" only leaves a row as it is; erring the other way would undo
+    someone's correction.
+
+    The cost of that caution: a name an older reader got wrong in a way no
+    rule here recognises ("Abba" for a file tagged "ABBA", from when names
+    were retyped in title case) is taken for a correction and stays until
+    someone fixes it by hand.
     """
+    def folded(value) -> str:
+        return _loose(re.sub(r"[\W_]+", " ", str(value or "")))
+
+    path_text = folded(file_path)
+    stem = Path(file_path).stem.strip()
+    # The tag as the row's reader saw it. A row with none got its name from
+    # the path, whatever the file's tags turn out to say today (an .m4a the
+    # old reader could not open); so did a title whose tag only repeated the
+    # file's name.
+    raws = {
+        "title": (track.raw_title, normalize_title),
+        "artist": (track.raw_artist, normalize_primary_artist),
+        "album": (track.raw_album, normalize_album),
+    }
+    sources = fields.get("sources") or {}
+    record: dict = {}
+    for name, (raw, normalise) in raws.items():
+        current = getattr(track, name)
+        from_path = not raw or (name == "title" and raw.strip() == stem)
+        if not current:
+            record[name] = ["none", None]
+        elif _same(current, fields.get(name)):
+            record[name] = [sources.get(name, "none"), current]
+        elif from_path:
+            record[name] = ["filename", current] if folded(current) in path_text else ["edit", None]
+        else:
+            # Letter for letter: "Jane Doe" on a file tagged "JANE DOE"
+            # may be an old reader's doing or someone's correction,
+            # and nothing tells the two apart, so it is kept.
+            pieces = {_spaced(raw), _spaced(normalise(raw))}
+            if name == "artist":
+                first = _FIRST_CREDIT.split(raw)[0]
+                pieces |= {_spaced(first), _spaced(normalize_artist_name(first))}
+            record[name] = ["tag", current] if _spaced(current) in pieces else ["edit", None]
+    for name in ("album_artist", "track_number", "disc_number", "year"):
+        record[name] = ["legacy", getattr(track, name, None)]
+    return record
+
+
+def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyrics="unread") -> bool:
+    """Bring a known row up to what its file says. Returns whether a name
+    (title, artist or album) changed.
+
+    `mode` is why the file was read again:
+
+    * "changed": its size or date changed, so its tags were edited. A field
+      follows the file where the row still holds what the scanner put
+      there, or where that field's tag is what changed; a name someone
+      corrected in Adjacent stays while the file's tag for it stays.
+    * "heal": the row has no artist, or a placeholder for one. As "reread",
+      and the artist is taken from the file whatever the row holds.
+    * "reread": the library is being read again from scratch. Every field
+      the scanner set follows the file; every field a person set stays.
+    * "top-up": the row was read by an older reader. Only what that reader
+      did not take is filled in; nothing already there changes.
+
+    Genres are left alone in every mode: the music-data job adds to them,
+    people set them by hand, and a re-read must not undo either.
+    """
+    record = load_record(track) or legacy_record(track, fields, track.file_path)
+    noted = dict(record)
+    sources = fields.get("sources") or {}
+    renamed = False
+
+    tag_changed = {
+        "title": fields.get("raw_title") != track.raw_title,
+        "artist": fields.get("raw_artist") != track.raw_artist,
+        "album": fields.get("raw_album") != track.raw_album,
+    }
+    for name in ("title", "artist", "album"):
+        current = getattr(track, name)
+        derived = fields.get(name)
+        if _held_by_lookup(record, name, current, sources, derived):
+            continue
+        free = is_untouched(record, name, current)
+        if mode == "top-up":
+            take = False
+        elif mode == "changed":
+            take = free or tag_changed[name]
+        elif mode == "heal":
+            take = free or name == "artist"
+        else:
+            take = free
+        if name == "artist" and not current and mode != "top-up":
+            # No artist at all is nobody's correction.
+            take = True
+        if not take or (name == "title" and not derived):
+            if not free:
+                noted[name] = ["edit", None]
+            continue
+        if not _same(current, derived):
+            renamed = True
+        setattr(track, name, derived)
+        noted[name] = [sources.get(name, "none"), derived]
+        if name == "artist":
+            db.query(TrackArtist).filter(TrackArtist.track_id == track.id).delete(synchronize_session=False)
+            for index, artist_name in enumerate(fields.get("artists") or []):
+                db.add(TrackArtist(track_id=track.id, artist_name=artist_name, position=index))
+
+    for name in ("track_number", "disc_number", "year", "album_artist"):
+        current = getattr(track, name)
+        derived = fields.get(name)
+        if _held_by_lookup(record, name, current, sources, derived):
+            continue
+        if name == "album_artist":
+            derived = derived or ""
+            fill = not current
+        else:
+            fill = current is None
+        if mode == "top-up":
+            take = fill and (derived is not None)
+        else:
+            take = fill or is_untouched(record, name, current)
+            # A position or a year the row has is not traded for nothing.
+            if name != "album_artist" and current and not derived:
+                take = False
+            # Nor is the album artist the grouping pass worked out: that
+            # pass decides it again once the walk is over, and a scan that
+            # stops before then must not leave the album split.
+            if name == "album_artist" and current and not derived and (record.get(name) or [None])[0] == "group":
+                take = False
+        if take:
+            setattr(track, name, derived)
+            noted[name] = [sources.get(name, "none"), derived]
+
+    track.raw_title = fields.get("raw_title")
+    track.raw_artist = fields.get("raw_artist")
+    track.raw_album = fields.get("raw_album")
+    if fields.get("musicbrainz_recording_id") and not track.musicbrainz_recording_id:
+        track.musicbrainz_recording_id = fields["musicbrainz_recording_id"]
+    track.stream_ext = metadata.get("stream_ext")
+    if mode != "top-up":
+        track.duration_seconds = metadata.get("duration_seconds") or track.duration_seconds
+        track.file_size = stat.st_size
+        track.file_mtime_ns = stat.st_mtime_ns
+    if lyrics != "unread":
+        # Edited tags may include edited lyrics.
+        _store_lyrics(db, track.id, lyrics)
+        track.lyrics_checked_at = datetime.utcnow()
+
+    track.scan_record = json.dumps(noted, ensure_ascii=False)
+    track.scan_version = SCAN_VERSION
+    return renamed
+
+
+def folder_context_for(file_path: Path) -> FolderContext:
+    """The names beside a file, for reading it in its folder."""
+    stems: list[str] = []
+    subfolders: list[str] = []
+    try:
+        for entry in file_path.parent.iterdir():
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                subfolders.append(entry.name)
+            elif is_supported_audio_file(entry):
+                stems.append(entry.stem)
+    except OSError:
+        pass
+    if file_path.stem not in stems:
+        stems.append(file_path.stem)
+    return FolderContext(
+        stems=tuple(stems),
+        subfolders=tuple(subfolders),
+        tree=FolderTree(EXCLUDED_FOLDER_NAMES),
+    )
+
+
+def _tagged_names(tagged: list[dict]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """The artists, albums and titles a folder's tags carry, for reading
+    the names of the files beside them."""
+    artists: dict[str, None] = {}
+    albums: dict[str, None] = {}
+    titles: dict[str, None] = {}
+    for row in tagged:
+        for value in (row.get("artist"), row.get("album_artist")):
+            name = normalize_primary_artist(meaningful_artist(value) or "")
+            if name:
+                artists[name] = None
+        album = meaningful_album(row.get("album"))
+        if album:
+            albums[album] = None
+        title = (row.get("title") or "").strip()
+        if title:
+            titles[title] = None
+    return tuple(artists), tuple(albums), tuple(titles)
+
+
+def _refresh_track_metadata(db, track_id: int, file_path: Path, stat, base_path=None) -> bool:
+    """Re-read one file whose tags changed since it was imported (see
+    `_apply_reading`, mode "changed"). The scan does this folder by folder;
+    this is the same for a single file."""
     try:
         metadata = extract_track_metadata(str(file_path))
     except Exception as error:  # noqa: BLE001
         logger.warning("Could not re-read tags for %s -> %s", file_path, error)
         return False
 
-    fields = resolve_track_fields(metadata, str(file_path), base_path)
+    fields = resolve_track_fields(metadata, str(file_path), base_path, folder_context_for(file_path))
 
     track = db.query(Track).filter(Track.id == track_id).first()
     if track is None:
         return False
 
-    track.title = fields["title"] or track.title
-    track.artist = fields["artist"]
-    track.album = fields["album"]
-    track.raw_title = fields["raw_title"]
-    track.raw_artist = fields["raw_artist"]
-    track.raw_album = fields["raw_album"]
-    track.duration_seconds = metadata.get("duration_seconds") or track.duration_seconds
-    track.file_size = stat.st_size
-    track.file_mtime_ns = stat.st_mtime_ns
-    track.track_number = fields["track_number"]
-    track.disc_number = fields["disc_number"]
-    # Edited tags may include edited lyrics.
-    _read_lyrics_for(db, track_id, file_path)
-    track.album_artist = fields["album_artist"] or ""
-
-    db.query(TrackArtist).filter(TrackArtist.track_id == track.id).delete(synchronize_session=False)
-    for index, artist_name in enumerate(fields["artists"]):
-        db.add(TrackArtist(track_id=track.id, artist_name=artist_name, position=index))
-
+    try:
+        found = lyrics_from_file(str(file_path))
+    except Exception:  # noqa: BLE001
+        found = None
+    _apply_reading(db, track, stat, metadata, fields, "changed", lyrics=found)
     db.commit()
     return True
 
@@ -266,13 +582,101 @@ def walk_roots(base: Path, within) -> list[Path]:
     return kept
 
 
-def scan_directory(base_path: str, limit: int = 20, progress_callback=None, within=None) -> dict:
+class _Folder:
+    """One folder of the walk: its audio files, new and known, and the
+    work the known ones need. Read together when the walk leaves it."""
+
+    __slots__ = ("path", "stems", "subfolders", "sizes", "new", "known", "work")
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.stems: list[str] = []
+        self.subfolders: list[str] = []
+        # file name -> size, for telling a copy from its original.
+        self.sizes: dict[str, int] = {}
+        self.new: list[tuple[Path, object]] = []
+        self.known: list[str] = []
+        # (why, track id, path, stat) for known files to be read again.
+        self.work: list[tuple[str, int, Path, object]] = []
+
+
+def _copy_original(file_path: Path, stat, folder: _Folder) -> str | None:
+    """The name of the file this one is a byte-for-byte copy of, if it is
+    one: a copy's name, the original beside it, the same size and bytes."""
+    stem = file_path.stem
+    for pattern in _COPY_NAMES:
+        match = pattern.match(stem)
+        if not match:
+            continue
+        wanted = (match.group("base") + file_path.suffix).casefold()
+        for name, size in folder.sizes.items():
+            if name.casefold() != wanted or size != stat.st_size or name == file_path.name:
+                continue
+            if _same_bytes(file_path, file_path.with_name(name), stat.st_size):
+                return name
+    return None
+
+
+# How much of each end of two files is compared. Two audio files of the same
+# size whose first megabyte (the tags and the start of the audio) and last
+# quarter-megabyte agree are the same file; reading both whole, on every
+# scan, over a network mount, is minutes for a folder of copies.
+_COMPARE_HEAD = 1024 * 1024
+_COMPARE_TAIL = 256 * 1024
+
+
+def _same_bytes(left: Path, right: Path, size: int) -> bool:
+    try:
+        with open(left, "rb") as a, open(right, "rb") as b:
+            if a.read(_COMPARE_HEAD) != b.read(_COMPARE_HEAD):
+                return False
+            if size > _COMPARE_HEAD + _COMPARE_TAIL:
+                a.seek(size - _COMPARE_TAIL)
+                b.seek(size - _COMPARE_TAIL)
+            return a.read() == b.read()
+    except OSError:
+        return False
+
+
+def _established_names(rows) -> dict[str, dict[str, str]]:
+    """What the rows already in a folder call the album and the artist a
+    tag names: tag value -> the one name every such row uses. A new file
+    with the same tag takes that name, so a record someone renamed in
+    Adjacent does not split in two when a track is added to its folder."""
+    seen: dict[str, dict[str, set]] = {"album": {}, "artist": {}}
+    for row in rows:
+        if row.raw_album and row.album:
+            seen["album"].setdefault(row.raw_album, set()).add(row.album)
+        if row.raw_artist and row.artist:
+            seen["artist"].setdefault(row.raw_artist, set()).add(row.artist)
+    return {
+        name: {raw: next(iter(values)) for raw, values in found.items() if len(values) == 1}
+        for name, found in seen.items()
+    }
+
+
+def scan_directory(
+    base_path: str,
+    limit: int = 20,
+    progress_callback=None,
+    within=None,
+    reread: bool = False,
+) -> dict:
     """Import what is new under the library.
 
     `within`, when given, is a list of folders inside the library and the walk
     covers only those — how the folder watcher imports one album's worth of
     files without statting every file on the mount. Everything after the
     walk (matching, moves, refreshes, the batch writes) is the same.
+
+    `reread` reads every known file again and re-derives its fields with
+    today's reader, keeping whatever a person changed in Adjacent (see
+    `_apply_reading`). It is how a library imported by an older reader gets
+    what a newer one would have made of it.
+
+    Files are read a folder at a time: what a name means can depend on its
+    neighbours ("101" beside "201"), and a file with no tags is filled from
+    the tagged files it sits among.
     """
     base = Path(base_path)
 
@@ -288,6 +692,10 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
     count = 0
     files_seen = 0
     pending_batch: list[dict] = []
+    # Rows whose names this scan derived, and the album folders it touched:
+    # what the passes after the walk look at.
+    derived_ids: list[int] = []
+    touched_folders: set[str] = set()
 
     def report_progress():
         if progress_callback:
@@ -348,6 +756,8 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
                         )
                         note_lyrics_text(db, track.id, found["plain"], commit=False)
                 written += 1
+                derived_ids.append(track.id)
+                touched_folders.add(album_folder_of(prepared["track"]["file_path"]))
             except Exception as error:  # noqa: BLE001
                 logger.warning(
                     "Skipping file (could not store): %s -> %s",
@@ -374,13 +784,21 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
         # Rows the old reader misread (see _looks_misread); re-read in place
         # as the walk passes them, so a library heals on its next scan.
         misread: set[str] = set()
+        # Rows read by an older reader; topped up once (see SCAN_VERSION).
+        stale: set[str] = set()
         # Rows from before the album-artist tag was stored; read once.
         unread_album_artist: set[str] = set()
         # Rows never read for lyrics; read as the walk passes them.
         unread_lyrics: set[str] = set()
         # Track by the path without its suffix, for matching sidecar files.
         lyrics_checked_by_stem: dict[str, tuple[int, int]] = {}
-        for track_id, path, size, mtime_ns, number, artist, raw_artist, album_artist, lyrics_checked in db.query(
+        # The artists the library's tags name: what a name or a folder with
+        # no tags of its own is compared against. Only names a tag gave;
+        # one an earlier reader made out of a file's name proves nothing.
+        known_artists = KnownNames()
+        # The folders on disk, listed as they are asked about.
+        folder_tree = FolderTree(EXCLUDED_FOLDER_NAMES)
+        for track_id, path, size, mtime_ns, number, artist, raw_artist, album_artist, lyrics_checked, version in db.query(
             Track.id,
             Track.file_path,
             Track.file_size,
@@ -390,13 +808,21 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
             Track.raw_artist,
             Track.album_artist,
             Track.lyrics_checked_at,
+            Track.scan_version,
         ).all():
             known[path] = (track_id, size, mtime_ns)
+            if artist and meaningful_artist(raw_artist):
+                known_artists.add(artist)
+            if (version or 0) < SCAN_VERSION:
+                # A row this reader has read is never taken for a misread
+                # one again: an untagged .m4a used to be re-read every scan.
+                if _looks_misread(artist, raw_artist, path):
+                    misread.add(path)
+                else:
+                    stale.add(path)
             if number is None:
                 unnumbered.add(path)
-            if _looks_misread(artist, raw_artist, path):
-                misread.add(path)
-            elif album_artist is None:
+            if album_artist is None:
                 unread_album_artist.add(path)
             if lyrics_checked is None:
                 unread_lyrics.add(path)
@@ -415,6 +841,9 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
 
         moved = 0
         refreshed = 0
+        reread_count = 0
+        topped_up = 0
+        copies_skipped = 0
         skipped_excluded = 0
         pending_updates = 0
         album_artists_read = 0
@@ -424,13 +853,218 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
         sidecars_seen: dict[str, int] = {}
 
         stop_walk = False
+
+        def read_folder(folder: _Folder) -> None:
+            """Read a folder's new files, and its known files that need it,
+            now that all of the folder has been seen."""
+            nonlocal healed, refreshed, reread_count, topped_up, copies_skipped, stop_walk, pending_updates
+
+            if not folder.new and not folder.work:
+                return
+
+            rows_by_path: dict[str, Track] = {}
+            for start in range(0, len(folder.known), 500):
+                chunk = folder.known[start : start + 500]
+                for row in db.query(Track).filter(Track.file_path.in_(chunk)).all():
+                    rows_by_path[row.file_path] = row
+
+            # --- the files, before anything is written ----------------------
+            new_read: list[tuple[Path, object, dict]] = []
+            for file_path, stat in folder.new:
+                original = _copy_original(file_path, stat, folder)
+                if original:
+                    copies_skipped += 1
+                    logger.info("Skipping %s: a copy of %s", file_path, original)
+                    continue
+                try:
+                    metadata = extract_track_metadata(str(file_path))
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Skipping file (metadata error): %s -> %s", file_path, e)
+                    continue
+                new_read.append((file_path, stat, metadata))
+
+            # The same song in two formats: the lossless one is the song.
+            durations: dict[str, float | None] = {
+                Path(path).name.casefold(): row.duration_seconds for path, row in rows_by_path.items()
+            }
+            for file_path, _stat, metadata in new_read:
+                durations[file_path.name.casefold()] = metadata.get("duration_seconds")
+            kept: list[tuple[Path, object, dict]] = []
+            for file_path, stat, metadata in new_read:
+                twin = None
+                if file_path.suffix.lower() in _LOSSY_SUFFIXES:
+                    own = metadata.get("duration_seconds")
+                    for suffix in _LOSSLESS_SUFFIXES:
+                        other = durations.get((file_path.stem + suffix).casefold())
+                        if own and other and abs(own - other) <= 2.0:
+                            twin = file_path.stem + suffix
+                            break
+                if twin:
+                    copies_skipped += 1
+                    logger.info("Skipping %s: the same song as %s beside it", file_path, twin)
+                    continue
+                kept.append((file_path, stat, metadata))
+
+            work_read: list[tuple[str, Track, Path, object, dict, object]] = []
+            for why, track_id, file_path, stat in folder.work:
+                track = rows_by_path.get(str(file_path))
+                if track is None:
+                    continue
+                try:
+                    metadata = extract_track_metadata(str(file_path))
+                except Exception as error:  # noqa: BLE001
+                    logger.warning("Could not re-read tags for %s -> %s", file_path, error)
+                    continue
+                found = "unread"
+                if why != "top-up" or track.lyrics_checked_at is None:
+                    try:
+                        found = lyrics_from_file(str(file_path))
+                    except Exception as error:  # noqa: BLE001
+                        logger.warning("Could not read lyrics for %s -> %s", file_path, error)
+                        found = None
+                work_read.append((why, track, file_path, stat, metadata, found))
+
+            # What the folder's tagged files agree on, for the ones that
+            # are silent: the rows already here, and the tags just read.
+            tagged = [metadata for _path, _stat, metadata in kept]
+            reread_paths = {str(path) for _why, _track, path, _stat, _meta, _found in work_read}
+            for path, row in rows_by_path.items():
+                if reread and path in reread_paths:
+                    continue  # its tags are in work_read, read again below
+                tagged.append(
+                    {"album": row.album, "artist": row.artist, "album_artist": row.album_artist, "year": row.year}
+                )
+            if reread:
+                tagged.extend(metadata for _why, _track, _path, _stat, metadata, _found in work_read)
+            consensus = folder_consensus(tagged, len(folder.stems))
+
+            # What the folder's tags say, for reading the names beside them:
+            # the tags just read, and for the rows already here the tags
+            # their files had (not what a reader made of a name).
+            carried = [metadata for _path, _stat, metadata in kept]
+            carried.extend(metadata for _why, _track, _path, _stat, metadata, _found in work_read)
+            for path, row in rows_by_path.items():
+                if path not in reread_paths:
+                    carried.append({"artist": row.raw_artist, "album": row.raw_album, "title": row.raw_title})
+            tag_artists, tag_albums, tag_titles = _tagged_names(carried)
+            known_artists.update(tag_artists)
+            context = FolderContext(
+                stems=tuple(folder.stems),
+                subfolders=tuple(folder.subfolders),
+                tag_artists=tag_artists,
+                tag_albums=tag_albums,
+                tag_titles=tag_titles,
+                known=known_artists,
+                tree=folder_tree,
+            )
+            established = {} if reread else _established_names(rows_by_path.values())
+
+            # --- known files -------------------------------------------------
+            for why, track, file_path, stat, metadata, found in work_read:
+                fields = resolve_track_fields(metadata, str(file_path), base_path, context, consensus)
+                renamed = _apply_reading(db, track, stat, metadata, fields, why, lyrics=found)
+                if why == "changed":
+                    refreshed += 1
+                elif why == "heal":
+                    healed += 1
+                elif why == "reread":
+                    reread_count += 1
+                else:
+                    topped_up += 1
+                if renamed or why != "top-up":
+                    derived_ids.append(track.id)
+                touched_folders.add(album_folder_of(str(file_path)))
+                unread_lyrics.discard(str(file_path))
+                pending_updates += 1
+            if work_read:
+                db.commit()
+
+            # --- new files -----------------------------------------------------
+            for file_path, stat, metadata in kept:
+                path_text = str(file_path)
+                fields = resolve_track_fields(metadata, path_text, base_path, context, consensus)
+
+                for name in ("album", "artist"):
+                    raw = fields.get(f"raw_{name}")
+                    settled = established.get(name, {}).get(raw) if raw else None
+                    if settled and settled != fields[name]:
+                        fields[name] = settled
+                        fields["sources"][name] = "established"
+                        if name == "artist":
+                            others = [credit for credit in fields["artists"][1:] if credit.casefold() != settled.casefold()]
+                            fields["artists"] = [settled] + others
+
+                if fields["sources"]["artist"] != "tag":
+                    logger.debug(
+                        "No artist tag on %s: artist from %s, album from %s",
+                        file_path,
+                        fields["sources"]["artist"],
+                        fields["sources"]["album"],
+                    )
+
+                pending_batch.append(
+                    {
+                        "track": {
+                            "title": fields["title"],
+                            "artist": fields["artist"],
+                            "album": fields["album"],
+                            "genre": fields["genre"],
+                            "raw_title": fields["raw_title"],
+                            "raw_artist": fields["raw_artist"],
+                            "raw_album": fields["raw_album"],
+                            "raw_genre": fields["raw_genre"],
+                            "file_path": metadata.get("file_path") or path_text,
+                            "duration_seconds": metadata.get("duration_seconds"),
+                            "stream_ext": metadata.get("stream_ext"),
+                            "file_size": stat.st_size,
+                            "file_mtime_ns": stat.st_mtime_ns,
+                            "track_number": fields["track_number"],
+                            "disc_number": fields["disc_number"],
+                            "album_artist": fields["album_artist"] or "",
+                            "year": fields["year"],
+                            "musicbrainz_recording_id": fields["musicbrainz_recording_id"],
+                            "scan_record": json.dumps(record_of(fields), ensure_ascii=False),
+                            "scan_version": SCAN_VERSION,
+                            "lyrics_checked_at": datetime.utcnow(),
+                        },
+                        "artists": fields["artists"],
+                        "genres": fields["genres"],
+                        "lyrics": lyrics_from_file(path_text),
+                    }
+                )
+                known_file_paths.add(path_text)
+
+                if len(pending_batch) >= SCAN_COMMIT_BATCH_SIZE:
+                    write_batch()
+
+                if count + len(pending_batch) >= limit:
+                    stop_walk = True
+                    break
+
         for root in roots:
             if stop_walk:
                 break
+            folder: _Folder | None = None
             for file_path in root.rglob("*"):
                 try:
                     stat = file_path.stat()
                 except OSError:
+                    continue
+
+                # A folder's entries arrive together; when the walk moves
+                # on, the folder it left is read whole.
+                if folder is None or file_path.parent != folder.path:
+                    if folder is not None:
+                        read_folder(folder)
+                        if stop_walk:
+                            folder = None
+                            break
+                    folder = _Folder(file_path.parent)
+
+                if S_ISDIR(stat.st_mode):
+                    name = file_path.name
+                    if not name.startswith(".") and name.lower() not in EXCLUDED_FOLDER_NAMES:
+                        folder.subfolders.append(name)
                     continue
 
                 if not S_ISREG(stat.st_mode):
@@ -465,9 +1099,15 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
                 if files_seen % 100 == 0:
                     report_progress()
 
+                folder.stems.append(file_path.stem)
+                folder.sizes[file_path.name] = stat.st_size
+
                 identity = (stat.st_size, stat.st_mtime_ns)
 
                 if path_text in known_file_paths:
+                    folder.known.append(path_text)
+                    if path_text not in known:
+                        continue  # added or matched earlier on this walk
                     track_id, size, mtime_ns = known[path_text]
 
                     if size is None or mtime_ns is None:
@@ -477,13 +1117,17 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
                             synchronize_session=False,
                         )
                         pending_updates += 1
+                        if reread:
+                            folder.work.append(("reread", track_id, file_path, stat))
                     elif (size, mtime_ns) != identity:
                         # The file changed under the same name: tags were edited.
-                        if _refresh_track_metadata(db, track_id, file_path, stat, base_path):
-                            refreshed += 1
+                        folder.work.append(("changed", track_id, file_path, stat))
+                    elif reread:
+                        folder.work.append(("reread", track_id, file_path, stat))
                     elif path_text in misread:
-                        if _refresh_track_metadata(db, track_id, file_path, stat, base_path):
-                            healed += 1
+                        folder.work.append(("heal", track_id, file_path, stat))
+                    elif path_text in stale:
+                        folder.work.append(("top-up", track_id, file_path, stat))
                     elif path_text in unnumbered:
                         _backfill_track_number(db, track_id, file_path)
                         backfilled += 1
@@ -521,59 +1165,15 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
                     known_file_paths.discard(path_by_id.get(moved_track_id))
                     known_file_paths.add(path_text)
                     path_by_id[moved_track_id] = path_text
+                    folder.known.append(path_text)
                     moved += 1
                     logger.info("Track %s moved to %s", moved_track_id, file_path)
                     continue
 
-                try:
-                    metadata = extract_track_metadata(path_text)
-                except Exception as e:
-                    logger.warning("Skipping file (metadata error): %s -> %s", file_path, e)
-                    continue
+                folder.new.append((file_path, stat))
 
-                fields = resolve_track_fields(metadata, path_text, base_path)
-
-                if fields["sources"]["artist"] != "tag":
-                    logger.debug(
-                        "No artist tag on %s: artist from %s, album from %s",
-                        file_path,
-                        fields["sources"]["artist"],
-                        fields["sources"]["album"],
-                    )
-
-                pending_batch.append(
-                    {
-                        "track": {
-                            "title": fields["title"],
-                            "artist": fields["artist"],
-                            "album": fields["album"],
-                            "genre": fields["genre"],
-                            "raw_title": fields["raw_title"],
-                            "raw_artist": fields["raw_artist"],
-                            "raw_album": fields["raw_album"],
-                            "raw_genre": fields["raw_genre"],
-                            "file_path": metadata.get("file_path") or path_text,
-                            "duration_seconds": metadata.get("duration_seconds"),
-                            "file_size": stat.st_size,
-                            "file_mtime_ns": stat.st_mtime_ns,
-                            "track_number": fields["track_number"],
-                            "disc_number": fields["disc_number"],
-                            "album_artist": fields["album_artist"] or "",
-                            "lyrics_checked_at": datetime.utcnow(),
-                        },
-                        "artists": fields["artists"],
-                        "genres": fields["genres"],
-                        "lyrics": lyrics_from_file(path_text),
-                    }
-                )
-                known_file_paths.add(path_text)
-
-                if len(pending_batch) >= SCAN_COMMIT_BATCH_SIZE:
-                    write_batch()
-
-                if count + len(pending_batch) >= limit:
-                    stop_walk = True
-                    break
+            if folder is not None and not stop_walk:
+                read_folder(folder)
 
         if pending_batch:
             write_batch()
@@ -595,16 +1195,55 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
             pending_updates += 1
         if pending_updates:
             db.commit()
+
+        # What can only be settled with the files seen together: one
+        # spelling per name, the artist a record is filed under, its cover.
+        respelled = {"artists": 0, "albums": 0}
+        regrouped = 0
+        covers = 0
+        if derived_ids:
+            try:
+                respelled = adopt_spellings(db, derived_ids)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not settle spellings after the scan")
+        if touched_folders:
+            try:
+                regrouped = infer_album_artists(db, touched_folders)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not settle album artists after the scan")
+            try:
+                covers = fill_album_covers(db, touched_folders)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not read covers after the scan")
+
         if lyrics_read or sidecars_read:
             logger.info("Read lyrics for %s tracks, %s from new or changed sidecar files.", lyrics_read, sidecars_read)
         if backfilled:
             logger.info("Numbered %s tracks imported before track numbers were read.", backfilled)
         if healed:
             logger.info("Re-read %s tracks the old tag reader had misread.", healed)
+        if topped_up:
+            logger.info("Read %s tracks again for what an older reader did not take.", topped_up)
+        if reread_count:
+            logger.info("Re-read %s tracks from their files.", reread_count)
         if album_artists_read:
             logger.info("Read the album artist of %s tracks imported before it was stored.", album_artists_read)
         if skipped_excluded:
             logger.info("Skipped %s files in recycle, cache or hidden folders.", skipped_excluded)
+        if copies_skipped:
+            logger.info("Skipped %s files that are copies of a song beside them.", copies_skipped)
+        if regrouped or covers or respelled["artists"] or respelled["albums"]:
+            logger.info(
+                "After the scan: %s tracks filed under their record's artist, %s covers found, "
+                "%s artist and %s album spellings settled.",
+                regrouped,
+                covers,
+                respelled["artists"],
+                respelled["albums"],
+            )
 
         report_progress()
         logger.info(
@@ -628,6 +1267,13 @@ def scan_directory(base_path: str, limit: int = 20, progress_callback=None, with
             "moved": moved,
             "refreshed": refreshed,
             "files_seen": files_seen,
+            "healed": healed,
+            "topped_up": topped_up,
+            "reread": reread_count,
+            "copies_skipped": copies_skipped,
+            "regrouped": regrouped,
+            "covers": covers,
+            "respelled": respelled,
         }
 
     finally:

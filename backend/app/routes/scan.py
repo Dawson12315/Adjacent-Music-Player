@@ -1,11 +1,19 @@
 import logging
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
+from typing import Optional
 
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.db import get_db
 from app.dependencies.auth import get_current_user, require_admin
+from app.models.app_setting import AppSetting
 from app.models.user import User
 from app.schemas.scan import ScanStartResponse
+from app.services import metadata_lookup
+from app.services.recommendations.rec_cache import invalidate_library_caches
 from app.services.folder_watch import get_watch_status
 from app.services.scan_runner import get_scan_progress, start_scan_background
 
@@ -17,6 +25,9 @@ router = APIRouter()
 @router.post("/scan", response_model=ScanStartResponse, tags=["scan"])
 def run_scan(
     limit: int = 100000,
+    # Read every known file again and re-derive its fields with the current
+    # reader, keeping what was changed by hand (scanner.scan_directory).
+    reread: bool = False,
     current_user: User = Depends(require_admin),
 ):
     """Kick off a background library scan.
@@ -25,7 +36,7 @@ def run_scan(
     network mount that blocked for up to an hour, died with the connection,
     and orphaned the job lock. Poll /scan/progress for status.
     """
-    result = start_scan_background(limit)
+    result = start_scan_background(limit, reread=reread)
 
     logger.info(
         "Scan requested by %s: %s", current_user.username, result["reason"]
@@ -43,3 +54,66 @@ def scan_progress(
     response = JSONResponse(content={**get_scan_progress(), "watch": get_watch_status()})
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
+
+
+# --- What the files do not say, asked of MusicBrainz ---------------------------
+
+
+class LookupUndo(BaseModel):
+    # The tracks to put back as they were; `all` for every one.
+    track_ids: Optional[list[int]] = None
+    all: bool = False
+
+
+def _lookups_enabled(db: Session) -> bool:
+    settings = db.query(AppSetting).first()
+    return bool(settings and settings.lookup_enabled)
+
+
+@router.get("/scan/lookups", tags=["scan"])
+def lookups(
+    limit: int = 100,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Whether lookups are on, what the job is doing, and every file a
+    lookup filled something in for: the field, what was there, what is
+    there now and the MusicBrainz page it came from."""
+    listed = metadata_lookup.list_changes(db, limit=min(max(limit, 0), 500), offset=max(offset, 0))
+    response = JSONResponse(content={"enabled": _lookups_enabled(db), "status": metadata_lookup.status(), **listed})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.post("/scan/lookups/run", tags=["scan"], status_code=202)
+def run_lookups(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Start the lookups now. Refused while they are switched off: asking
+    MusicBrainz sends it album and artist names, which is the admin's call."""
+    if not _lookups_enabled(db):
+        raise HTTPException(status_code=409, detail="Lookups are switched off in Settings.")
+    return metadata_lookup.start_background()
+
+
+@router.post("/scan/lookups/stop", tags=["scan"])
+def stop_lookups(current_user: User = Depends(require_admin)):
+    return {"stopping": metadata_lookup.stop()}
+
+
+@router.post("/scan/lookups/undo", tags=["scan"])
+def undo_lookups(
+    payload: LookupUndo,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Put back what lookups filled in, for the tracks named or for all.
+    A field put back is never filled again."""
+    if not payload.all and not payload.track_ids:
+        raise HTTPException(status_code=400, detail="Name the tracks, or ask for all.")
+    undone = metadata_lookup.undo(db, None if payload.all else payload.track_ids)
+    if undone:
+        invalidate_library_caches()
+    return {"undone": undone}

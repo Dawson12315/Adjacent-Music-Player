@@ -4,11 +4,12 @@ Two places, read in this order: a lyrics tag inside the file, then a sidecar
 file beside it. Both are the listener's own material, read the way the
 scanner reads a title, and neither involves anything leaving the server.
 
-Tags, by container (mutagen sees all of them through its generic reader):
+Tags, by container (all read by `tag_reader`):
 
     MP3 / WAV / AIFF   ID3 USLT (plain) and SYLT (timed, in milliseconds)
     M4A                the ©lyr atom
     FLAC / Ogg / Opus  LYRICS, UNSYNCEDLYRICS or SYNCEDLYRICS Vorbis comments
+    WMA                WM/Lyrics
 
 Plain text in any of these is often LRC — "[01:23.45] a line" — because the
 tagging tools write it that way, so every text goes through the LRC parser,
@@ -19,7 +20,7 @@ import logging
 import re
 from pathlib import Path
 
-from mutagen import File as MutagenFile
+from app.services.tag_reader import read_audio
 
 logger = logging.getLogger(__name__)
 
@@ -109,11 +110,9 @@ def parse_lrc(text: str) -> dict:
 
 
 def _text_of(value) -> str | None:
-    """One tag value as text, whatever shape mutagen hands it in."""
+    """One tag's value, or its values, as one text."""
     if value is None:
         return None
-    if hasattr(value, "text"):
-        value = value.text
     if isinstance(value, (list, tuple)):
         parts = [str(item) for item in value if item is not None and str(item).strip()]
         value = "\n".join(parts)
@@ -121,16 +120,16 @@ def _text_of(value) -> str | None:
     return text or None
 
 
-def _sylt_lines(frame) -> list[list] | None:
+def _sylt_lines(time_format: int, pairs) -> list[list] | None:
     """A SYLT frame's (text, time) pairs as [seconds, line] lines.
 
     Format 2 is milliseconds; format 1 is MPEG frames, which this does not
     convert (rare in the wild, and wrong more often than right when it is).
     """
-    if getattr(frame, "format", 2) != 2:
+    if time_format != 2:
         return None
     lines = []
-    for text, when in getattr(frame, "text", []) or []:
+    for text, when in pairs or []:
         words = " ".join(str(text).replace("\x00", " ").split())
         if words:
             lines.append([round(int(when) / 1000.0, 3), words])
@@ -141,35 +140,37 @@ def _sylt_lines(frame) -> list[list] | None:
 def extract_lyrics_from_tags(file_path: str) -> dict | None:
     """{"plain", "synced"} from the file's own tags, or None when it has none."""
     try:
-        audio = MutagenFile(file_path)
+        audio = read_audio(file_path)
     except Exception as error:  # noqa: BLE001
         logger.debug("Could not open %s for lyrics: %s", file_path, error)
         return None
-    if audio is None or not audio.tags:
-        return None
 
-    tags = audio.tags
     plain_text: str | None = None
     synced: list[list] | None = None
 
     # ID3: SYLT for timing, USLT for words.
-    for key in list(tags.keys()):
-        upper = str(key).upper()
-        if upper.startswith("SYLT") and synced is None:
-            synced = _sylt_lines(tags[key])
-        elif upper.startswith("USLT") and plain_text is None:
-            plain_text = _text_of(tags[key])
+    for time_format, pairs in audio.timed_lyrics:
+        if synced is None:
+            synced = _sylt_lines(time_format, pairs)
+    for words in audio.lyrics:
+        if plain_text is None:
+            plain_text = _text_of(words)
 
-    # MP4 and Vorbis: one text field, which may be LRC. Looked up by walking
-    # the keys: a Vorbis comment refuses an `in` check for a key with a
-    # character it does not allow, and the MP4 atom name is one of those.
+    # MP4, Vorbis and Windows Media: one text field, which may be LRC.
     if plain_text is None:
-        wanted = ("\xa9lyr", "lyrics", "unsyncedlyrics", "syncedlyrics")
-        for key in list(tags.keys()):
-            if str(key).lower() in wanted:
-                plain_text = _text_of(tags[key])
-                if plain_text:
-                    break
+        wanted = ("\xa9lyr", "lyrics", "unsyncedlyrics", "syncedlyrics", "wm/lyrics")
+        fields: dict[str, list] = {name: list(values) for name, values in audio.tags.items()}
+        for name, value in audio.attributes:
+            if isinstance(value, str):
+                fields.setdefault(str(name).lower(), []).append(value)
+        texts = [text for text in (_text_of(fields[key]) for key in wanted if key in fields) if text]
+        # A file may carry its words twice, once timed and once plain: the
+        # timing is taken from the one, the words as written from the other.
+        timed = [text for text in texts if parse_lrc(text)["synced"]]
+        untimed = [text for text in texts if text not in timed]
+        if timed and synced is None:
+            synced = parse_lrc(timed[0])["synced"]
+        plain_text = (untimed or timed or [None])[0]
 
     if plain_text is None and synced is None:
         return None
