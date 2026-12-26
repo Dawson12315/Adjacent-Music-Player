@@ -27,9 +27,12 @@ from typing import Iterable, Optional
 from app.services.filename_metadata import (
     VARIOUS_ARTISTS,
     FolderContext,
+    FolderParts,
     is_various_name,
     parse_filename,
     parse_folders,
+    partners_of,
+    placeholder_kind,
     split_disc_suffix,
     strip_name_junk,
 )
@@ -104,7 +107,7 @@ def _squash(text: Optional[str]) -> str:
 def meaningful_artist(value: Optional[str]) -> Optional[str]:
     """An artist tag, unless it is a placeholder."""
     text = _text(value)
-    if text is None or _lowered(text) in _PLACEHOLDER_ARTISTS:
+    if text is None or _lowered(text) in _PLACEHOLDER_ARTISTS or placeholder_kind(text) in ("artist", "any"):
         return None
     return text
 
@@ -112,7 +115,7 @@ def meaningful_artist(value: Optional[str]) -> Optional[str]:
 def meaningful_album(value: Optional[str]) -> Optional[str]:
     """An album tag, unless it is a placeholder."""
     text = _text(value)
-    if text is None or _lowered(text) in _PLACEHOLDER_ALBUMS:
+    if text is None or _lowered(text) in _PLACEHOLDER_ALBUMS or placeholder_kind(text) in ("album", "any"):
         return None
     return text
 
@@ -132,7 +135,7 @@ def is_placeholder_title(value: Optional[str]) -> bool:
 
 def is_placeholder_artist(value: Optional[str]) -> bool:
     text = _text(value)
-    return text is not None and _lowered(text) in _PLACEHOLDER_ARTISTS
+    return text is not None and (_lowered(text) in _PLACEHOLDER_ARTISTS or placeholder_kind(text) in ("artist", "any"))
 
 
 def _channel_name(artist: str) -> Optional[str]:
@@ -298,6 +301,12 @@ def resolve_track_fields(
         ),
         tags={"artist": tagged_as, "album_artist": tag_album_artist, "album": tag_album, "title": raw_title},
     )
+    # A file a machine named ("ZOOM0007", "2019-08-30_07h41m26s") and
+    # nobody tagged was not filed by anybody either: the folder it was
+    # written into is not its artist or its record.
+    unfiled = name.unnamed and not (tag_artist or tag_album_artist or tag_album or siblings.artist or siblings.album)
+    if unfiled:
+        folders = FolderParts(artist=None, album=None, disc_number=folders.disc_number)
 
     # A tag with a character lost to a bad conversion ("M\ufffdne Vintern") is
     # mended from the name or the folders, where they spell the same thing
@@ -388,6 +397,13 @@ def resolve_track_fields(
         artist_source, artist_value = "siblings", siblings.artist
     elif folders.artist:
         artist_source, artist_value = "folder", folders.artist
+    elif folders.series and not re.search(r"\s[-–—]\s", name.title or ""):
+        # Volumes of a series whose songs name nobody: the series is the
+        # name of whoever made them, and each volume a record of theirs.
+        # (A name with a dash in it may be naming who plays, and then
+        # nobody is a better answer than the series.)
+        artist_source, artist_value = "folder", folders.series
+        folders = parse_folders(file_path, base_path, context, known_artist=folders.series)
     else:
         artist_source, artist_value = "none", None
     sources["artist"] = artist_source
@@ -412,7 +428,7 @@ def resolve_track_fields(
 
     # Now that the artist is known, the folders are read once more: a folder
     # that carries nothing but the artist's name holds their loose songs.
-    if artist and artist_source != "folder":
+    if artist and artist_source != "folder" and not unfiled:
         folders = parse_folders(file_path, base_path, context, known_artist=(artist, artist_value))
         if (
             not one_act
@@ -436,9 +452,19 @@ def resolve_track_fields(
         album_source, album_value = "filename", name.album
     elif siblings.album:
         album_source, album_value = "siblings", siblings.album
-    elif folders.album:
+    elif folders.album and not (
+        name.loose
+        and artist_source in ("filename", "filename order")
+        and not folders.year
+        and not folders.disc_number
+        and not folders.various
+        and _key(folders.artist) not in (_key(artist), _key(artist_value))
+    ):
         album_source, album_value = "folder", folders.album
     else:
+        # (A folder of unnumbered "Someone - Something" names that nothing
+        # above calls a record of theirs is a pile of loose songs, whatever
+        # the folder is called.)
         album_source, album_value = "none", None
     sources["album"] = album_source
     album = normalize_album(album_value)
@@ -467,6 +493,19 @@ def resolve_track_fields(
     elif folders.various and album and folder_is_this_record:
         album_artist = VARIOUS_ARTISTS
         sources["album_artist"] = "folder"
+    elif (
+        folders.artist
+        and album
+        and folder_is_this_record
+        and artist
+        and artist_source in ("filename", "filename order")
+        and _key(artist) != _key(folders.artist)
+        and _key(artist) in partners_of(folders.artist)
+    ):
+        # A record two acts share, each with songs of its own: the pair,
+        # as the folder writes them.
+        album_artist = " ".join(folders.artist.split())
+        sources["album_artist"] = "folder"
     elif siblings.album_artist and album and siblings_are_this_record:
         if is_various_name(siblings.album_artist):
             album_artist = VARIOUS_ARTISTS
@@ -483,7 +522,7 @@ def resolve_track_fields(
     track_number = metadata.get("track_number")
     if track_number:
         track_number, sources["track_number"] = int(track_number), "tag"
-    elif name.track_number and not (folders.playlist and not album):
+    elif name.track_number and not (folders.playlist and not album) and not (name.counted and title_source == "tag"):
         # (A number on a file in a playlist's folder is its place in the
         # list, not on a record.)
         track_number, sources["track_number"] = name.track_number, "filename"

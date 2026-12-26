@@ -15,6 +15,7 @@ from app.services.filename_metadata import (
     FolderTree,
     KnownNames,
     extract_track_number_from_filename,
+    is_hidden_name,
 )
 from app.services.library_grouping import (
     adopt_spellings,
@@ -106,7 +107,7 @@ def is_excluded_path(relative_parts) -> bool:
         return True
     for folder in relative_parts[:-1]:
         lowered = folder.lower()
-        if lowered in EXCLUDED_FOLDER_NAMES or folder.startswith("."):
+        if lowered in EXCLUDED_FOLDER_NAMES or is_hidden_name(folder):
             return True
     return False
 
@@ -373,7 +374,7 @@ def folder_context_for(file_path: Path) -> FolderContext:
     subfolders: list[str] = []
     try:
         for entry in file_path.parent.iterdir():
-            if entry.name.startswith("."):
+            if is_hidden_name(entry.name):
                 continue
             if entry.is_dir():
                 subfolders.append(entry.name)
@@ -1063,7 +1064,7 @@ def scan_directory(
 
                 if S_ISDIR(stat.st_mode):
                     name = file_path.name
-                    if not name.startswith(".") and name.lower() not in EXCLUDED_FOLDER_NAMES:
+                    if not is_hidden_name(name) and name.lower() not in EXCLUDED_FOLDER_NAMES:
                         folder.subfolders.append(name)
                     continue
 

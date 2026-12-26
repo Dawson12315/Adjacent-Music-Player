@@ -6,8 +6,9 @@ names damaged in transit), were written by someone who had seen neither
 the scanner nor the first round of rules. The scanner was run on them
 once and scored before anything was changed; what it got wrong was then
 put right as general rules. These hold each rule beside the name that
-looks the same and must be left alone. (A third set, written the same
-way and kept unread, measures them: see docs/library-scan.md.)
+looks the same and must be left alone. (The third set, which measured
+them, has since been read too: see test_scanner_unshown_third.py and
+docs/library-scan.md.)
 
 Every name here is invented.
 """

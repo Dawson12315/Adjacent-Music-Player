@@ -417,6 +417,20 @@ def _library(rng: random.Random, part: str, index: int) -> Library:
                 # filed as one.
                 want["album_artist"] = (want["album_artist"], VARIOUS)
 
+        if (
+            kind == "compilation"
+            and "n" not in name_has
+            and not (tag_album or beside_album)
+            and not re.search(r"[^\W\d_]", re.sub(r"\{\w+\}", "", folder))
+        ):
+            # The same folder seen from the other side: a record of many
+            # people's songs whose names carry no numbers, in a folder that
+            # says nothing but what it is called, is on disk a pile of
+            # loose songs. Leaving it without an album is not a misreading
+            # either.
+            want["album"] = (want["album"], None)
+            want["album_artist"] = (want["album_artist"], want_artist)
+
         # --- What nothing on disk settles. The truth is still wanted;
         # these are counted apart. ---
         unsettled = False
