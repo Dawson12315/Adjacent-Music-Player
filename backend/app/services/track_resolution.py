@@ -549,8 +549,12 @@ def resolve_track_fields(
         # Before the name's: a year on a file's name may be the recording's
         # ("Salt (2011)"), the folder's is the record's.
         year, sources["year"] = folders.year, "folder"
-    elif name.year and album:
+    elif name.year and (album or name.loose):
+        # (On a loose song, the year its own name gives it.)
         year, sources["year"] = name.year, "filename"
+    elif folders.year and name.loose and not album and not folders.album and not folders.artist:
+        # "1962/Marlow Finch - Salt": the year's shelf it was filed on.
+        year, sources["year"] = folders.year, "folder"
     elif siblings.year and album and siblings_are_this_record:
         year, sources["year"] = siblings.year, "siblings"
     else:

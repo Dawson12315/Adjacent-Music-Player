@@ -4,10 +4,10 @@ A set of 120 libraries, each named the way one program, shop or habit names
 files, was written by someone who had not seen the scanner and scanned
 without its tags. What it got wrong was put right as general rules, and
 these hold each of them beside the name that looks the same and must be
-left alone. (A second, a third and a fourth set did the same, in
-test_scanner_unshown_second.py, test_scanner_unshown_third.py and
-test_scanner_unshown_fourth.py; a fifth, scanned once and never read,
-measures them all: see docs/library-scan.md.)
+left alone. (A second, a third, a fourth and a fifth set did the same, in
+test_scanner_unshown_second.py, test_scanner_unshown_third.py,
+test_scanner_unshown_fourth.py and test_scanner_unshown_fifth.py; a sixth,
+scanned once and never read, measures them all: see docs/library-scan.md.)
 
 Every name here is invented.
 """

@@ -6,7 +6,8 @@ seen neither the scanner nor the earlier sets. The scanner was run on each
 half once, blind, and scored 86.6% and 57.9%; what it got wrong was then
 read and put right as general rules. These hold each rule beside the name
 that looks the same and must be left alone. (A fifth set, written the same
-way and never read, measures them: see docs/library-scan.md.)
+way, measured them and was then read in its turn: see
+test_scanner_unshown_fifth.py and docs/library-scan.md.)
 
 Every name here is invented.
 """

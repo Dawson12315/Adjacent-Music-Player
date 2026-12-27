@@ -31,7 +31,7 @@ TESTS = Path(__file__).resolve().parent
 # right today, and songs of it given an artist that is not theirs. Raise
 # the first and lower the second when the scanner gets better.
 UNSEEN_SETTLED_RIGHT = 1288
-UNSEEN_WRONG_ARTISTS = 79
+UNSEEN_WRONG_ARTISTS = 78
 
 
 def _scan(root: Path, work: Path) -> dict:
