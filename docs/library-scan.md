@@ -76,7 +76,14 @@ there is to go on, so the same reading covers `07 - Title`,
   number (`Artist - 21 - 03 - Title`), the track is the number that changes
   from file to file. `00` is the track before the first, not a name; `05a`
   and `05b` are two parts of track 5; `1 of 12`, and `01-12` where the 12
-  is on every name, are a position and how many there are.
+  is on every name, are a position and how many there are. A number that is
+  announced (`No. 07`, `Nr. 7`, `Nº 7`), drawn as one sign (`①`, `⑦`),
+  written in another script's digits (`٠٧`) or followed by a list's comma
+  (`07、`) is read the same way; `No. 1 Party Anthem`, alone, is a title.
+  In a folder that holds only some of a record's songs (`02 …`, `06 …`,
+  `10 Last Bus Home`), a two-digit number is the position when the others
+  are written with a nought in front and no two names share one. Past
+  thirty it stays in the name: `99 Paper Boats` is as likely a title.
 - **Which field is which.** A field is the artist when it is the folder's
   artist, an artist in the tags of the files beside it, or an artist your
   library already has; the album likewise. A field every file in the folder
@@ -88,7 +95,14 @@ there is to go on, so the same reading covers `07 - Title`,
   `(Lyrics)`, `320kbps`, a site's address, a video id in brackets, `- YouTube`
   at the end, `(Full Album)`, the bit rate and format a downloader notes
   (`(128kbit_AAC)`, `(MP3_160K)`), a karaoke disc's number for the song
-  (`SBK041-07 - Artist - Title`). What other programs leave: an extension
+  (`SBK041-07 - Artist - Title`); the same labels in other languages
+  (`(Letra)`, `(Clipe Oficial)`, `(Paroles)`, `(Offizielles Video)`,
+  `(官方MV)`); where a downloader says it fetched the song and what the
+  place calls it (`(youtube, kT3vQx8LmZo)`, `[1712043388] Artist - Title`);
+  a site as a field of its own in front (`tunesilo.app - Artist - Title`).
+  Characters a web page or an address escaped are put back (`&amp;`,
+  `&#39;`, `Caf%C3%A9`), and what a program adds to a name while it works
+  on the file (`.complete`, `.part`) is taken off. What other programs leave: an extension
   inside the name (`Song.flac.mp3`), the brackets of a renamer's template
   (`[Artist]-[Title]`), a recorder's date and time in front
   (`rec-2016-11-02-19h42m07s-Artist - Title`), and what marks a second copy
@@ -123,7 +137,8 @@ there is to go on, so the same reading covers `07 - Title`,
   ones that never repeat are the titles, whichever side of the dash they
   stand on. Two runs of numbers in one folder, each from 1
   (`Album One - 01 - Title`, `Album Two - 01 - Title`), are two records in
-  their artist's folder.
+  their artist's folder. `Artist (Album) - 01 - Title` in the artist's
+  folder is the artist, and the record in the bracket beside the name.
 - **When nothing settles it.** Two words either side of a dash, no tags and
   no folder that says which is the artist: the name is read as it is usually
   written, or kept whole as the title. A wrong artist is the one thing the
@@ -141,7 +156,14 @@ concert between who played and where (`Artist - 2004-05-12 - Venue, Town`),
 and the notes `(SBD)`, `(Hosted by …)` and `[site.com]`, which are taken
 off. `(C91) [Circle] Album` is the fair a record was sold at, the circle
 that made it and the record; `Artist.-.[Album].专辑.(MP3)` is an artist and
-a record.
+a record. A tagger's year and kinds of release, in brackets side by side
+(`[1993][EP][Remix] Album`, `Album [2001][OST]`), what a release is
+labelled with between its name and its year (`Artist-Album-DE-2005-GRP`,
+`…-Reissue-CD-FLAC-2011-GRP`), where a blog kept a record for fetching
+(`[MEGA]`, `[1 Link]`, `(Álbum Completo)`, `CD Completo by …`) and the
+`(SNES) (gamerip)` on music taken out of a game are no part of the name
+either. `Album [Live] [2004]` keeps its `[Live]`, and a record called
+`Drive` or `Mega` keeps its name.
 
 What stands in front of a record's name and is no part of it is dropped: a
 label's number (`[HBR012] Artist - Album`, `HBR027 - Artist - Album`), the
@@ -163,8 +185,10 @@ pair.
 
 Folders that name nothing are stepped over:
 
-- **Shelves**: `Music`, `Albums`, `Rock`, `M`, `1990s`, and "Music", "Songs"
-  and "Downloads" in other languages; shelves for other kinds of sound and
+- **Shelves**: `Music`, `Albums`, `Rock`, `M`, `1990s`, and "Music", "Songs",
+  "Albums", "Singles", "Downloads" and "My Documents" in other languages;
+  the name a system gives a new folder (`New folder (2)`, `Neuer Ordner`,
+  `untitled folder`); shelves for other kinds of sound and
   for what waits to be sorted (`Podcasts`, `Audiobooks`, `Hörspiele`,
   `Karaoke`, `To tag`). A library filed by genre is seen as one when the
   folders side by side are mostly genres.
@@ -173,6 +197,9 @@ Folders that name nothing are stepped over:
   named after a format (`flac`, `Ogg Vorbis`).
 - **A device's own folders**: a recorder's `FOLDER01/ZOOM0001`, a player's
   `iPod_Control/Music/F17`. Their files are imported under their file names.
+  A phone's `Notifications` and `Alarms`, Apple's `Media.localized`, and the
+  folders a program keeps what it received in (`Chatter/Media/Chatter
+  Audio`) name nothing either.
 - **Part of a record**: `Bonus Tracks`, `Demos`, `Instrumentals` inside a
   record's folder are more of that record. The same folder inside an
   archive unpacked into a folder of its own name is one folder.
@@ -181,7 +208,11 @@ Folders that name nothing are stepped over:
 numbers and each say who plays (`Artist - Title`) is how downloads are
 kept, not how a record is. Its songs are imported with no album, whatever
 the folder is called, unless the folder above is that artist, the folder
-carries the year it came out, or it is filed under Various Artists.
+carries the year it came out, or it is filed under Various Artists. A file
+there with a title and nothing else is one more of the pile. And one
+`Artist - Title` among numbered tracks, in a folder that says nothing of
+what is in it (`Unknown Album`, `Music`), is that artist's song, not a
+track of the others' record.
 
 Whether the folder above a record is its artist is decided by what else
 there is. `From Dave/Artist - Album` is Artist's record when the files or
@@ -331,29 +362,37 @@ title, artist, album, album artist, track, disc and year.
 | The 120 commonest naming habits (programs, shops, rippers), written by someone who had not seen the scanner | 1,196 | 77.6% at first sight, 97.8% after the rules that run taught |
 | 60 less common ones, written the same way | 638 | 52.8% at first sight, 91.1% after |
 | 60 rarer still (recorders, splitters, placeholder names, damaged names) | 604 | 35.8% at first sight, 78.1% after |
-| 30 everyday libraries, written without sight of any set above; scanned once and never looked at | 314 | 86.6% |
-| 30 rare habits that none of the sets above has; scanned once and never looked at | 316 | 57.9% |
+| 30 everyday libraries, written without sight of any set above | 314 | 86.6% at first sight, 93.0% after |
+| 30 rare habits that none of the sets above has | 316 | 57.9% at first sight, 90.8% after |
+| 30 more everyday libraries, written the same way; scanned once and never looked at | 313 | 92.0% |
+| 30 more rare habits that none of the sets above has; scanned once and never looked at | 322 | 41.3% |
 
-The three sets in the middle were each read after their first scan, so
+The five sets in the middle were each read after their first scan, so
 their second number says what the reader learned from them, not what it
 would do with a library it has not met. The last two lines say that: both
 sets were written by someone who never saw the reader, scanned once when
 it was finished, and never read.
 
 - **A library named the way programs and people usually name files:**
-  about 87 songs in 100 come out wholly right (93 in 100 of those whose
-  right answer is not in doubt). Title 93, artist 95, album 93, track
-  number 98, year 99 in 100.
-- **A naming habit the scanner has never met:** 58 songs in 100 wholly
-  right. Title 92, artist 91, album 78, track number 93 in 100; year and
-  disc were right every time. What goes wrong first on an unusual library
-  is the album a song is filed in.
+  about 92 songs in 100 come out wholly right (95 in 100 of those whose
+  right answer is not in doubt). Title 96, artist 97, album 93, track
+  number 98, year 98 in 100. The reader as it stood one round of rules
+  earlier scored 88 on the same libraries, so what it learns from one set
+  of everyday libraries does carry to the next.
+- **A naming habit the scanner has never met:** 41 songs in 100 wholly
+  right. Title 84, artist 58, album 58 in 100; the track number was right
+  every time, the disc 97 and the year 95 in 100. Each rare set is written
+  to repeat nothing from the sets before it, and the rules learned from
+  the one before did not move this figure at all. At first sight the three
+  rare sets scored 36, 58 and 41 in 100: that is the range to expect from
+  a habit nobody has shown the scanner, and it is not rising.
 
 A wrong artist is the mistake that matters most, and the reader is built to
 leave the artist empty before guessing one. On the commonest habits it
-gives a wrong one to about 1 song in 200, on the fresh everyday set to 1 in
-30, and on the fresh rare set to 1 in 10 (it was 1 in 4 on rare habits
-before the third set's rules). What cures an unusual library is tags, or,
+gives a wrong one to about 1 song in 200 and on the fresh everyday set to 1
+in 300. On the fresh rare set it gave one to 1 song in 3 (1 in 10 on the
+rare set before it, 1 in 4 on the one before that): an unusual library is
+where a wrong artist comes from. What cures an unusual library is tags, or,
 for discs ripped without names, the MusicBrainz switch above.
 
 ## What it cannot do yet
@@ -400,3 +439,22 @@ for discs ripped without names, the MusicBrainz switch above.
 - **Four digits in front** (`0101 Title`) may be disc 1, track 1 or track
   101, and a lone folder called `2001 Album` may be a year or a name. Both
   are settled only by what stands beside them.
+- **A mix or a playlist kept as numbered files** (`Summer Mix/01 - Artist -
+  Title.mp3`) is read as a record by various artists, because that is also
+  how a compilation is kept. The artists and titles are right; the folder
+  becomes an album.
+- **A compilation scattered under its artists** (the same `Album (1998)`
+  folder under six artists, each with its own two songs) is read as six
+  short records, one for each artist.
+- **A song whose own name begins with a small two-digit number**, with no
+  track number in front, among a record's numbered files (`02 …`, `06 …`
+  and `16 Paper Boats`): the number is taken for its place on the record.
+- **A disc ripped without a lookup** (`Unknown Album (14-03-2011 19-42-08)`)
+  keeps that folder's name as its album, so that the disc's songs stay
+  together and apart from the next unnamed disc. `Self-Titled` as a folder
+  is kept as the album's name too.
+- **A label or a channel in front of the artist** on a download
+  (`Label - Artist - Title`) is read as the artist, with the rest as the
+  title: nothing in the name says the first field is not who plays.
+- **The numbers a stem separator counts its batch with**
+  (`1_Artist - Title_(Vocals)`) are taken for track numbers.

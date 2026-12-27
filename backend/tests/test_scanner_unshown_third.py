@@ -5,9 +5,9 @@ placeholders in other languages, series, split records, names damaged in
 transit) were written by someone who had seen neither the scanner nor the
 first two sets. The scanner was run on them once, blind, and scored 35.8%;
 what it got wrong was then read and put right as general rules. These hold
-each rule beside the name that looks the same and must be left alone. (A
-fourth set, written the same way and never read, measures them: see
-docs/library-scan.md.)
+each rule beside the name that looks the same and must be left alone. (The
+fourth set, which measured them, has since been read too: see
+test_scanner_unshown_fourth.py and docs/library-scan.md.)
 
 Every name here is invented.
 """

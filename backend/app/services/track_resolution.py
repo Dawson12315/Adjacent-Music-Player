@@ -454,11 +454,11 @@ def resolve_track_fields(
         album_source, album_value = "siblings", siblings.album
     elif folders.album and not (
         name.loose
-        and artist_source in ("filename", "filename order")
+        and (artist_source in ("filename", "filename order") or not artist)
         and not folders.year
         and not folders.disc_number
         and not folders.various
-        and _key(folders.artist) not in (_key(artist), _key(artist_value))
+        and (not folders.artist or _key(folders.artist) not in (_key(artist), _key(artist_value)))
     ):
         album_source, album_value = "folder", folders.album
     else:

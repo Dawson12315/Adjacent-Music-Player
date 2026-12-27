@@ -95,12 +95,13 @@ it:
   read: only its totals are held. If a change helps the seen part and not
   the unseen one, it is a list of cases, not a reading.
 - `tests/test_scanner_unshown.py`, `tests/test_scanner_unshown_second.py`,
-  `tests/test_scanner_unshown_third.py`: the rules that came from sets of
+  `tests/test_scanner_unshown_third.py`, `tests/test_scanner_unshown_fourth.py`:
+  the rules that came from sets of
   real-world naming conventions written by someone who had not seen the
   scanner. Each rule stands beside the name that looks the same and must be
   left alone. A set is scanned once before anyone reads it; that first
   score is the honest one, and once a set has been read it only guards
-  against going backwards. The scores, and those of a fourth set (two
+  against going backwards. The scores, and those of a fifth set (two
   halves, each scanned once and never read), are in
   [How Adjacent reads your library](library-scan.md#how-well-it-does).
 
