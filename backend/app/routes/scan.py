@@ -12,7 +12,7 @@ from app.dependencies.auth import get_current_user, require_admin
 from app.models.app_setting import AppSetting
 from app.models.user import User
 from app.schemas.scan import ScanStartResponse
-from app.services import metadata_lookup
+from app.services import kept_names, metadata_lookup
 from app.services.recommendations.rec_cache import invalidate_library_caches
 from app.services.folder_watch import get_watch_status
 from app.services.scan_runner import get_scan_progress, start_scan_background
@@ -101,6 +101,48 @@ def run_lookups(
 @router.post("/scan/lookups/stop", tags=["scan"])
 def stop_lookups(current_user: User = Depends(require_admin)):
     return {"stopping": metadata_lookup.stop()}
+
+
+class KeptName(BaseModel):
+    field: str
+    shown: str
+    in_files: str
+
+
+class KeptNamesPutBack(BaseModel):
+    # The names to show as their files give them again; `all` for every one.
+    names: Optional[list[KeptName]] = None
+    all: bool = False
+
+
+@router.get("/scan/kept-names", tags=["scan"])
+def kept_names_list(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """The artist and album names this library keeps from an older build,
+    which showed them differently from their files: each with the name in
+    the files and how many songs show it. Empty on a library that was
+    never imported by such a build."""
+    response = JSONResponse(content=kept_names.list_kept(db))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.post("/scan/kept-names/put-back", tags=["scan"])
+def kept_names_put_back(
+    payload: KeptNamesPutBack,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Show the names listed, or all of them, as their files give them.
+    A name put back is the file's from then on."""
+    if not payload.all and not payload.names:
+        raise HTTPException(status_code=400, detail="Name the names, or ask for all.")
+    changed = kept_names.put_back(db, None if payload.all else [name.model_dump() for name in payload.names])
+    if changed:
+        invalidate_library_caches()
+    return {"changed": changed}
 
 
 @router.post("/scan/lookups/undo", tags=["scan"])

@@ -303,3 +303,23 @@ def extract_featured_artists(text: Optional[str]) -> List[str]:
 
 
 _PROTECTED_BY_SHAPE = _protected_spellings()
+
+
+# A known name with a character no file name can hold is written on disk
+# with something in its place, or with nothing: "AC_DC", "AC-DC", "AC DC",
+# "ACDC". Read back, it is the name again.
+_UNWRITABLE = set('/\\:*?"<>|')
+
+
+def _letters(name: str) -> str:
+    return "".join(char for char in name.casefold() if char.isalnum())
+
+
+_KNOWN_UNWRITABLE = {
+    _letters(name): name for name in _PROTECTED_AS_WRITTEN if any(char in _UNWRITABLE for char in name)
+}
+
+
+def as_known(name: str) -> str:
+    """The known name this is a file-name spelling of, or the name itself."""
+    return _KNOWN_UNWRITABLE.get(_letters(name), name)

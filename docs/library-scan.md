@@ -46,6 +46,22 @@ mostly lost is left as it is.
 "Sammy Davis, Jr." is one artist: the comma before "Jr.", "Sr." or "III"
 does not separate two names, as a comma between two artists does.
 
+**A name is shown as the file gives it.** Adjacent carries no list of
+artists or albums to show under another name. What it changes is the same
+for every library: a guest's credit moves from the title to the song's
+credits (`Song (feat. Someone)`), ` - Single` and ` - EP` come off the end
+of an album's name, a disc written into an album's name becomes the disc
+number, and where one artist is spelled several ways in a library the files
+agree on one ([Albums](#albums)). A title keeps everything else, its
+`(Instrumental)`, `(A Capella)` and `(Live Version)` included: those are
+what tell two songs of a record apart.
+
+**A track number that names a side.** Vinyl and tape are often tagged by
+side: `A1`, `A2`, `B1`. That is the first song of side B, not the record's
+track 1. The number in the file's name is the place where it has one;
+otherwise the record is counted through side by side once its files are
+seen together, and a single's `A` and `B` are its first and second song.
+
 A file or folder name that some program once read in the wrong alphabet
 (`MaÃ±ana` for "Mañana") is read as it was written. Only where every
 letter of it fits: a name that was read right is never touched.
@@ -299,11 +315,35 @@ Finch" where the folders beside it are written for sorting too.
   three or more artists share it and no one has most of it, it is filed
   under Various Artists. A folder of loose singles that happen to share an
   album title ("Greatest Hits") is left as separate records.
+- **A record by one artist is that artist's.** Some taggers write `VA` as
+  the album artist of everything, and a compilation flag is sometimes left
+  on one song. Where every song of a record in the library is by the same
+  artist, it is filed under that artist whatever the tag or the flag says,
+  and a flag on a few songs does not move a record that is mostly one
+  artist's. Two songs picked out of a long compilation (tracks 7 and 23)
+  are too little to say so, and stay under Various Artists, as a single
+  song does.
+- **Two releases with one name.** An album is known by its title and its
+  artist. A single filed in a folder of its own but tagged with the album
+  it led to, or a 1998 record and its 2011 remake under one title, would be
+  one album with two songs in every place. Where two folders hold the same
+  album and both claim the same places, the smaller one takes the name its
+  own folder gives it (`Night Ferry`), or the title with its year (`Open
+  Water (2011)`). With neither to go on, and for the parts of a record
+  that lie inside its own folder, they stay one album.
+- **A place for every song.** Where the tags of a record's files put two
+  songs in one place, the numbers in the files' names are used instead,
+  when those give every song a place of its own. Where a record's discs
+  lie in folders of their own and every file's tag says the same disc, the
+  folders say which disc a song is on. Tags that do not clash are never
+  overruled, and a place you set by hand is never moved.
 - **Discs.** `CD1`, `Disc 2`, `Disc 1 - Dawn`, `Disc 1 of 2`, `CD III
   (Bonus)` folders, folders called `1`, `2`, `3` and nothing else inside a
   record's folder, folders named after
   the medium the way a tagger files a box set (`Digital Media 03`,
-  `Enhanced CD 01`, `12" Vinyl 02`), `(Disc 2)` at the end of an album's
+  `Enhanced CD 01`, `12" Vinyl 02`, `CD-R 01`, `Shellac 02`, `Hybrid SACD
+  (CD layer) 01`: any of the media MusicBrainz names, which is what Lidarr
+  and Picard write), `(Disc 2)` at the end of an album's
   name, and files numbered `101, 102 … 201` are all read as disc numbers,
   and the set stays one album. `Volume 1`, `Volume 2` inside a record are
   its discs too, unless the volumes have discs or years of their own
@@ -377,6 +417,33 @@ After an update that reads files better:
 
 A name you corrected in Adjacent stays until you edit that tag in the file
 itself; then the file's newer word wins.
+
+### Names kept from an older version
+
+Versions before 27 December 2026 carried a list of artists and albums that
+were shown under another name than their files give ("The Rolling Stones"
+as "Rolling Stones", any album called "Recess" in lower case). The list was
+written for one library and was wrong for others, and it is gone: a library
+set up today never sees it.
+
+A library that was imported by such a version already shows those names,
+and Adjacent does not undo them behind your back:
+
+- They stay as they are, through **Read every file again** too, and files
+  of the same artist that arrive later join them, so no artist is listed
+  twice. A kept name holds for the artist's own songs and for the records
+  filed under them. Where they are a guest on someone else's song, the
+  guest credit is the file's.
+- **Settings → Automation → Names kept from an older version** lists each
+  one with the name the files give and the number of songs, and puts back
+  the ones you choose, or all of them, the later arrivals with them. The
+  card is only there when the library has such names. A name put back is
+  the file's from then on.
+
+Two other things those versions did are simply put right by **Read every
+file again**, because nobody chose them: `(Instrumental)`, `(A Capella)` and
+`(Live Version)` return to the titles they were taken off, and an artist
+who writes their name without capitals gets it back that way.
 
 ## Which files
 
@@ -498,6 +565,17 @@ discs ripped without names, the MusicBrainz switch above.
   as the artist.
 - **What an editor wrote for itself** (`Song v3 FINAL`, `Song [MASTER]`)
   stays in the title.
+- **Two songs that both claim one place, with nothing to part them.** Two
+  copies of a song in one folder, two different songs whose tags and names
+  give the same number, a song lying loose in a record's folder beside its
+  disc folders, or two editions in folders of the same name and year: both
+  stay where their tags put them. Give one of them its own number, or its
+  own album name.
+- **A song or two picked out of a compilation** and tagged "Various
+  Artists" stay there: one song, or tracks 7 and 23 by the same artist, do
+  not show that the whole record was theirs. A record is filed under its
+  one artist when its numbered songs cover at least half of it, or, with no
+  numbers, from three songs up.
 - **A compilation with no numbers, no year and no "Various Artists"**
   (`Road Trip/Artist - Title.mp3`) looks exactly like a pile of downloads
   and is read as one: its songs have the right artists and titles and no

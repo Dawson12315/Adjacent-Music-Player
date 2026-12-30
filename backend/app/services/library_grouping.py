@@ -14,9 +14,28 @@ together. Three passes run after a scan, over the folders it touched:
   and its tracks are by three or more artists, the record is filed under
   "Various Artists"; where one artist has most of the tracks (a score with
   one guest), under that artist. Only ever written where the file gave no
-  album artist of its own.
+  album artist of its own, with one exception: a record whose songs are
+  all by one artist is that artist's, whatever a "Various Artists" tag or
+  a compilation flag on its files says.
+
+* **Releases.** An album is known by its title and its artist, so two
+  releases that share both (a single filed beside the album it was taken
+  from and tagged with the album's name, a 1998 record and its 2011
+  re-recording) came out as one album with two songs in every place.
+  Where two album folders claim the same places of one album, the smaller
+  takes the name its own folder gives it, or the title with its year.
+
+* **Places.** Two songs of one album in the same place play in no order.
+  Where the tags of an album's files clash, the numbers their names carry
+  are used when those give every song a place of its own; and a record
+  tagged by its sides ("A1", "B1") is counted through in the order of its
+  sides.
 
 * **Covers.** See `library_covers`.
+
+Every pass decides from the folder as it stands, changes only what the
+scanner itself set, and writes what it did into the row's scan record, so
+a later re-read knows the value is the scanner's and not a person's.
 """
 
 import json
@@ -31,7 +50,7 @@ from sqlalchemy.orm import Session
 
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
-from app.services.filename_metadata import VARIOUS_ARTISTS, is_disc_folder
+from app.services.filename_metadata import VARIOUS_ARTISTS, is_disc_folder, is_various_name
 from app.services.library_covers import album_has_cover, cover_for_files, store_album_cover
 from app.services.track_responses import record_artist
 
@@ -93,13 +112,63 @@ def _patch_record(track: Track, **entries) -> None:
         record = {}
     for field, (source, value) in entries.items():
         was = record.get(field)
-        if source == "spelling" and isinstance(was, list) and len(was) > 2 and was[0] == "lookup":
-            # A name MusicBrainz filled in, respelled the library's way:
-            # still the lookup's, and still listed and put back as one.
-            record[field] = ["lookup", value, was[2]]
+        if source == "spelling" and isinstance(was, list) and len(was) > 2 and was[0] in ("lookup", "renamed"):
+            # A name MusicBrainz filled in (or one kept from an older
+            # build), respelled the library's way: still what it was, and
+            # still listed and put back as one.
+            record[field] = [was[0], value, was[2]]
         else:
             record[field] = [source, value]
     track.scan_record = json.dumps(record, ensure_ascii=False)
+
+
+def _keep_name(track: Track, field: str, kept: str, read: str, credits: Optional[list[str]] = None) -> None:
+    """Note that a row shows a name this library keeps from an older build
+    in place of the one its file gives (`read`). It is then held through
+    re-reads, and listed and put back, with the rows that build left
+    (services/kept_names.py)."""
+    record = _record_of(track)
+    note: dict = {"was": [_source(record, field), read], "from": "older build"}
+    if credits is not None:
+        note["was_artists"] = credits
+    record[field] = ["renamed", kept, note]
+    track.scan_record = json.dumps(record, ensure_ascii=False)
+
+
+def _record_of(track: Track) -> dict:
+    try:
+        record = json.loads(track.scan_record) if track.scan_record else {}
+    except (TypeError, ValueError):
+        record = {}
+    return record if isinstance(record, dict) else {}
+
+
+def _source(record: dict, field: str) -> str:
+    entry = record.get(field)
+    return entry[0] if isinstance(entry, list) and entry else "none"
+
+
+def _is_the_scanners(record: dict, field: str, current) -> bool:
+    """Whether a row's value is one the scanner put there: its record says
+    so and still holds the same value. (A row with no record for the field
+    was written before records were kept, by a scanner.)"""
+    entry = record.get(field)
+    if not (isinstance(entry, list) and entry):
+        return True
+    if entry[0] == "edit":
+        return False
+    noted = entry[1] if len(entry) > 1 else None
+    if not noted and not current:
+        return True
+    return str(noted if noted is not None else "").strip() == str(current if current is not None else "").strip()
+
+
+def _seen(record: dict) -> dict:
+    """What else the file said when it was read (see the scanner's
+    `record_of`): the number in its name, the side its tag names, the
+    record its folder names."""
+    seen = record.get("_seen")
+    return seen if isinstance(seen, dict) else {}
 
 
 def _chunks(values: list, size: int = _IN_CHUNK_SIZE) -> Iterable[list]:
@@ -150,6 +219,12 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
         for track in db.query(Track).filter(Track.id.in_(chunk)).all():
             tracks[track.id] = track
 
+    # A name this library keeps from an older build ("renamed" in a row's
+    # record: shown one way, read off the file another) holds for the files
+    # of the same name that arrive later, or the artist would be listed
+    # twice from the day one more album is added.
+    kept_artists, kept_albums = _kept_names(db)
+
     credits_by_track: dict[int, list[TrackArtist]] = defaultdict(list)
     for chunk in _chunks(ids):
         for credit in db.query(TrackArtist).filter(TrackArtist.track_id.in_(chunk)).all():
@@ -158,6 +233,7 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
     for track_id, track in tracks.items():
         credits = credits_by_track.get(track_id, [])
         present = {credit.artist_name for credit in credits}
+        as_read = [credit.artist_name for credit in sorted(credits, key=lambda credit: credit.position or 0)]
         for credit in credits:
             better = canonical(spelling_key(credit.artist_name))
             if not better or better == credit.artist_name or better in present:
@@ -165,6 +241,17 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
             present.discard(credit.artist_name)
             present.add(better)
             credit.artist_name = better
+            renamed_artists += 1
+        kept = kept_artists.get(track.artist or "")
+        if kept and kept != track.artist and _source(_record_of(track), "artist") not in ("edit", "renamed"):
+            for credit in credits:
+                if credit.artist_name == track.artist and kept not in present:
+                    present.discard(credit.artist_name)
+                    present.add(kept)
+                    credit.artist_name = kept
+            read = track.artist
+            track.artist = kept
+            _keep_name(track, "artist", kept, read, as_read)
             renamed_artists += 1
         if track.artist:
             better = canonical(spelling_key(track.artist))
@@ -195,6 +282,12 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
     for track in tracks.values():
         if not track.album:
             continue
+        kept = kept_albums.get((spelling_key(record_artist(track)), track.album))
+        if kept and kept != track.album and _source(_record_of(track), "album") not in ("edit", "renamed"):
+            read = track.album
+            track.album = kept
+            _keep_name(track, "album", kept, read)
+            renamed_albums += 1
         key = (spelling_key(record_artist(track)), spelling_key(track.album))
         spellings = album_total.get(key)
         if not spellings or len(spellings) < 2:
@@ -208,6 +301,39 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
 
     db.commit()
     return {"artists": renamed_artists, "albums": renamed_albums}
+
+
+def _kept_names(db: Session) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
+    """What this library shows in place of a name read off a file, from
+    the rows that keep a name an older build gave them: artist as read ->
+    artist as shown, and (record artist, album as read) -> album as shown."""
+    artists: dict[str, Counter] = defaultdict(Counter)
+    albums: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    rows = db.query(Track.artist, Track.album, Track.album_artist, Track.scan_record).filter(
+        Track.scan_record.isnot(None), Track.scan_record.like('%"renamed"%')
+    ).all()
+    for artist, album, album_artist, text in rows:
+        try:
+            record = json.loads(text)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        for field, shown in (("artist", artist), ("album_artist", album_artist), ("album", album)):
+            entry = record.get(field)
+            if not (isinstance(entry, list) and len(entry) > 2 and entry[0] == "renamed" and isinstance(entry[2], dict)):
+                continue
+            read = (entry[2].get("was") or [None, None])[1]
+            if not read or not shown or read == shown:
+                continue
+            if field != "album":
+                artists[read][shown] += 1
+            else:
+                albums[(spelling_key(album_artist or artist), read)][shown] += 1
+    return (
+        {read: shown.most_common(1)[0][0] for read, shown in artists.items()},
+        {key: shown.most_common(1)[0][0] for key, shown in albums.items()},
+    )
 
 
 # --- the record's artist ------------------------------------------------------
@@ -262,14 +388,47 @@ def infer_album_artists(db: Session, folders: Iterable[str]) -> int:
     """
     wanted = {folder for folder in folders if folder}
     changed = 0
+    # An artist this library shows under a name kept from an older build
+    # is the same artist where a record is filed under them, whoever sings
+    # the song.
+    kept_artists, _ = _kept_names(db)
     for folder, rows in _rows_by_album_folder(db, wanted).items():
         groups: dict[str, list[Track]] = defaultdict(list)
         for track in rows:
+            kept = kept_artists.get(track.album_artist or "")
+            if kept and kept != track.album_artist and _source(_record_of(track), "album_artist") not in (
+                "edit", "renamed", "lookup"
+            ):
+                read = track.album_artist
+                track.album_artist = kept
+                _keep_name(track, "album_artist", kept, read)
+                changed += 1
             if track.album:
                 groups[spelling_key(track.album)].append(track)
 
         for group in groups.values():
+            records = {track.id: _record_of(track) for track in group}
+            if _one_artist_record(group):
+                # Every song here is by one artist: the record is theirs,
+                # whatever calls it a compilation.
+                for track in group:
+                    if is_various_name(track.album_artist) and _is_the_scanners(
+                        records[track.id], "album_artist", track.album_artist
+                    ):
+                        track.album_artist = ""
+                        _patch_record(track, album_artist=("one artist", ""))
+                        changed += 1
+
             inferred = {track.id for track in group if _set_by_grouping(track)}
+            # A compilation flag on a few files of a record that is mostly
+            # one artist's says less than the record does.
+            flagged = {
+                track.id
+                for track in group
+                if track.album_artist and _source(records[track.id], "album_artist") == "compilation flag"
+            }
+            if flagged and len(flagged) * 2 < len(group) and _has_a_main_artist(group):
+                inferred |= flagged
             undecided = [track for track in group if not track.album_artist or track.id in inferred]
             if not undecided:
                 continue
@@ -284,6 +443,33 @@ def infer_album_artists(db: Session, folders: Iterable[str]) -> int:
                 changed += 1
     db.commit()
     return changed
+
+
+def _one_artist_record(group: list[Track]) -> bool:
+    """Whether these rows are a record by one artist: two songs or more,
+    all by the same artist, and not a few songs picked out of a longer
+    record (tracks 7 and 23 of a compilation say nothing about the rest of
+    it)."""
+    if len(group) < 2:
+        return False
+    artists = {spelling_key(track.artist) for track in group}
+    if len(artists) != 1 or "" in artists:
+        return False
+    highest: dict[int, int] = defaultdict(int)
+    numbered = 0
+    for track in group:
+        if track.track_number:
+            numbered += 1
+            disc = track.disc_number or 1
+            highest[disc] = max(highest[disc], track.track_number)
+    if numbered:
+        return numbered * 2 >= sum(highest.values())
+    return len(group) >= 3
+
+
+def _has_a_main_artist(group: list[Track]) -> bool:
+    counts = Counter(spelling_key(track.artist) for track in group if track.artist)
+    return bool(counts) and counts.most_common(1)[0][1] * 2 > len(group)
 
 
 def _album_artists_for(group: list[Track], files_in_folder: int, inferred: set[int]) -> dict[int, str]:
@@ -335,6 +521,236 @@ def _album_artists_for(group: list[Track], files_in_folder: int, inferred: set[i
     if len(by_artist) >= 3 and len(group) >= 3:
         return {track.id: VARIOUS_ARTISTS for track in group}
     return {}
+
+
+# --- releases -----------------------------------------------------------------
+
+
+def _places(rows: list[Track]) -> set[tuple[int, int]]:
+    return {(track.disc_number or 1, track.track_number) for track in rows if track.track_number}
+
+
+def _most(values) -> Optional[object]:
+    counted = Counter(value for value in values if value)
+    return counted.most_common(1)[0][0] if counted else None
+
+
+def _rows_of_the_same_albums(
+    db: Session, wanted: set[str], within: Optional[str] = None
+) -> dict[tuple[str, str], dict[str, list[Track]]]:
+    """(record artist, album) -> album folder -> rows, for every album that
+    has rows in one of the wanted folders: those rows and the rows of the
+    same album in any other folder (of the library at `within`, when one
+    is named: rows left from another library are not this one's records)."""
+    root = within.rstrip("/\\") if within else None
+    here = _rows_by_album_folder(db, wanted)
+    titles = {track.album for rows in here.values() for track in rows if track.album}
+    if not titles:
+        return {}
+    if len(wanted) > _WHOLE_TABLE_ABOVE:
+        candidates = db.query(Track).filter(Track.album.isnot(None)).all()
+    else:
+        candidates = []
+        for chunk in _chunks(sorted(titles)):
+            candidates.extend(db.query(Track).filter(Track.album.in_(chunk)).all())
+    keys = {
+        (spelling_key(record_artist(track)), spelling_key(track.album))
+        for rows in here.values()
+        for track in rows
+        if track.album
+    }
+    found: dict[tuple[str, str], dict[str, list[Track]]] = defaultdict(lambda: defaultdict(list))
+    for track in candidates:
+        if not track.album:
+            continue
+        if root and not (track.file_path or "").startswith((root + "/", root + "\\")):
+            continue
+        key = (spelling_key(record_artist(track)), spelling_key(track.album))
+        if key in keys:
+            found[key][album_folder_of(track.file_path)].append(track)
+    return found
+
+
+def _parts_of_one_record(db: Session, first: str, second: str, album: str, years: tuple) -> bool:
+    """Two folders inside a folder that carries the album's name, with no
+    year apart: the parts of one record ("Part One", "Bonus"), which are
+    not two releases. (An artist's folder carries the name of the album
+    called after them, and is no record's folder: other records stand in
+    it.)"""
+    one, other = Path(first), Path(second)
+    if one.parent != other.parent:
+        return False
+    if years[0] and years[1] and years[0] != years[1]:
+        return False
+    key = spelling_key(album)
+    if key not in spelling_key(one.parent.name):
+        return False
+    prefix = str(one.parent).rstrip("/\\")
+    for separator in ("/", "\\"):
+        titles = db.query(Track.album).filter(
+            Track.file_path.startswith(prefix + separator, autoescape=True), Track.album.isnot(None)
+        ).distinct().all()
+        if any(spelling_key(title) != key for (title,) in titles):
+            return False
+    return True
+
+
+def separate_releases(db: Session, folders: Iterable[str], within: Optional[str] = None) -> int:
+    """Keep apart two releases that the tags call by one name. Returns how
+    many rows' album changed.
+
+    Where two album folders hold the same album of the same artist and
+    both claim the same places (each has a track 1), they are two releases
+    and not two halves of one. The folder with more songs keeps the name.
+    Each other one takes the name its own folder gives it, when that is a
+    different name (a single filed as "Night Drive" whose tag says the
+    album it later appeared on), or the title with its year, when the two
+    are years apart. With neither to go on they stay together, as they
+    always were.
+    """
+    wanted = {folder for folder in folders if folder}
+    changed = 0
+    for by_folder in _rows_of_the_same_albums(db, wanted, within).values():
+        if len(by_folder) < 2:
+            continue
+        ordered = sorted(by_folder, key=lambda folder: (-len(by_folder[folder]), folder))
+        main = ordered[0]
+        main_places = _places(by_folder[main])
+        main_year = _most(track.year for track in by_folder[main])
+        album = _most(track.album for track in by_folder[main])
+        taken = {spelling_key(album)}
+        for folder in ordered[1:]:
+            rows = by_folder[folder]
+            if not (_places(rows) & main_places):
+                continue
+            year = _most(track.year for track in rows)
+            if _parts_of_one_record(db, main, folder, album, (main_year, year)):
+                continue
+            records = {track.id: _record_of(track) for track in rows}
+            if not all(_is_the_scanners(records[track.id], "album", track.album) for track in rows):
+                # Someone named these by hand: theirs to keep.
+                continue
+            own = _most(_seen(records[track.id]).get("folder_album") for track in rows)
+            if own and spelling_key(own) not in taken:
+                name = own
+            elif year and main_year and year != main_year:
+                name = f"{album} ({year})"
+            else:
+                continue
+            if spelling_key(name) in taken:
+                continue
+            owner = record_artist(rows[0])
+            elsewhere = [
+                track
+                for track in db.query(Track).filter(Track.album == name).all()
+                if spelling_key(record_artist(track)) == spelling_key(owner)
+                and album_folder_of(track.file_path) != folder
+                and (not within or (track.file_path or "").startswith(within))
+            ]
+            if elsewhere:
+                # That name is another record's already.
+                continue
+            taken.add(spelling_key(name))
+            for track in rows:
+                track.album = name
+                _patch_record(track, album=("release", name))
+                changed += 1
+    db.commit()
+    return changed
+
+
+# --- places -------------------------------------------------------------------
+
+
+_SIDE = re.compile(r"^([A-Z]+)(\d*)$")
+
+
+def _side_order(side: str) -> tuple:
+    match = _SIDE.match(side or "")
+    if not match:
+        return ("", 0)
+    return (match.group(1), int(match.group(2) or 0))
+
+
+def settle_places(db: Session, folders: Iterable[str]) -> int:
+    """Give every song of a record a place of its own where its tags put
+    two in one. Returns how many rows' track number changed.
+
+    Only a record whose places clash is touched, and only when the files
+    themselves say what the order is: the numbers their names carry, when
+    those give every song its own place; else the sides their tags name
+    ("A1", "A2", "B1": counted through, side by side). A place someone set
+    by hand is never moved, and a record with one is left as it is.
+    """
+    wanted = {folder for folder in folders if folder}
+    changed = 0
+    for rows in _rows_by_album_folder(db, wanted).values():
+        groups: dict[str, list[Track]] = defaultdict(list)
+        for track in rows:
+            if track.album:
+                groups[spelling_key(track.album)].append(track)
+        for group in groups.values():
+            numbered = [(track.disc_number or 1, track.track_number) for track in group if track.track_number]
+            if len(numbered) == len(set(numbered)):
+                continue
+            records = {track.id: _record_of(track) for track in group}
+            seen = {track.id: _seen(records[track.id]) for track in group}
+
+            wanted_places: dict[int, int] = {}
+            source = ""
+            by_name = {track.id: seen[track.id].get("name_track") for track in group}
+            if all(isinstance(number, int) and number > 0 for number in by_name.values()):
+                claimed = [(track.disc_number or 1, by_name[track.id]) for track in group]
+                if len(claimed) == len(set(claimed)):
+                    wanted_places, source = dict(by_name), "filename"
+            if not wanted_places and all(seen[track.id].get("side") for track in group):
+                by_disc: dict[int, list[Track]] = defaultdict(list)
+                for track in group:
+                    by_disc[track.disc_number or 1].append(track)
+                sides = [(track.disc_number or 1, seen[track.id]["side"]) for track in group]
+                if len(sides) == len(set(sides)):
+                    for disc_rows in by_disc.values():
+                        disc_rows.sort(key=lambda track: (_side_order(seen[track.id]["side"]), track.file_path))
+                        for place, track in enumerate(disc_rows, start=1):
+                            wanted_places[track.id] = place
+                    source = "side"
+            if not wanted_places:
+                changed += _discs_from_folders(group, records, seen)
+                continue
+            moving = [track for track in group if track.track_number != wanted_places[track.id]]
+            if not all(_is_the_scanners(records[track.id], "track_number", track.track_number) for track in moving):
+                continue
+            for track in moving:
+                track.track_number = wanted_places[track.id]
+                _patch_record(track, track_number=(source, track.track_number))
+                changed += 1
+    db.commit()
+    return changed
+
+
+def _discs_from_folders(group: list[Track], records: dict[int, dict], seen: dict[int, dict]) -> int:
+    """Where a record's discs lie in folders of their own ("CD 01", "CD
+    02") and every file's tag says the same disc, so that each disc's
+    track 1 is in one place: the folder says which disc a file is on,
+    when that leaves fewer songs sharing a place than the tags do.
+    Returns how many rows changed."""
+    wanted = {track.id: seen[track.id].get("folder_disc") or track.disc_number or 1 for track in group}
+    if not any(seen[track.id].get("folder_disc") for track in group):
+        return 0
+
+    def sharing(disc_of) -> int:
+        places = Counter((disc_of(track), track.track_number) for track in group if track.track_number)
+        return sum(count for count in places.values() if count > 1)
+
+    if sharing(lambda track: wanted[track.id]) >= sharing(lambda track: track.disc_number or 1):
+        return 0
+    moving = [track for track in group if (track.disc_number or 1) != wanted[track.id]]
+    if not all(_is_the_scanners(records[track.id], "disc_number", track.disc_number) for track in moving):
+        return 0
+    for track in moving:
+        track.disc_number = wanted[track.id]
+        _patch_record(track, disc_number=("folder", track.disc_number))
+    return len(moving)
 
 
 # --- covers ---------------------------------------------------------------------

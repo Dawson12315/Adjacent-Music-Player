@@ -74,8 +74,29 @@ folders.
 - Folders are read by the same module: `Artist/Album (Year)/[Disc 2]/file`,
   `Artist - Album`, and which folders name nothing (shelves, download
   folders, a device's own folders).
-- `library_grouping.py` runs after the walk: one album under one album
-  artist, Various Artists, spellings.
+- `library_grouping.py` runs after the walk, over the folders it touched:
+  spellings, one album under one album artist (a record whose songs are
+  all by one artist is theirs, whatever calls it a compilation),
+  `separate_releases` (two folders that claim the same places of one
+  album are two releases) and `settle_places` (no two songs of a record
+  in one place: the numbers in the names where the tags clash, a record
+  tagged by its sides counted through). Each pass changes only what the
+  scanner set and writes what it did into the row's scan record. What the
+  passes need of a file beside the fields it gave (the number in its name,
+  the side its tag names, the record its folder names, the disc its folder
+  is) is kept in the record under `_seen`.
+- The reader carries no list of names to show differently. The list that
+  builds before 27 Dec 2026 applied lives in `older_readers.py`, where it
+  is only used to tell an older build's work from a person's
+  (`scanner.legacy_record`). A name it changed is marked `renamed` in the
+  row's record (artist, album, and the album artist where the record is
+  that artist's), kept through re-reads, and listed and put back by
+  `kept_names.py` (`GET /api/scan/kept-names`,
+  `POST /api/scan/kept-names/put-back`, API 29). The whole-library cases
+  are in `tests/test_scanner_whole_library.py`.
+- `SCAN_VERSION` goes up when the reader takes something it did not take
+  before; rows of an older version are read once more as a scan passes
+  them (mode "top-up": gaps are filled, names are not changed).
 - `metadata_lookup.py` fills what none of that gave from MusicBrainz, when
   an admin has switched it on. It never changes a field that came from the
   file, and every field it sets can be listed and put back

@@ -263,6 +263,40 @@ def _position(tags, keys) -> int | None:
     return None
 
 
+# A place on one side of a record, the way vinyl and tape are tagged:
+# "A1", "b02", "C-3", and a single's "A" and "B" (or "AA").
+_SIDE_PLACE = re.compile(r"^([A-Za-z])\1?[\s._-]?(\d{1,2})?$")
+
+
+def parse_side(value) -> str | None:
+    """"B2", "b02" and "B-2" to "B2"; "AA" to "AA"; "7", "7/12" and
+    anything else to None.
+
+    A side's "B1" is the first song of side B, not the record's track 1:
+    taken for a number, every side of a record starts again at 1."""
+    value = _first_value(value)
+    if value is None or isinstance(value, (int, float, tuple, list)):
+        return None
+    text = str(value).strip().split("/")[0].strip()
+    match = _SIDE_PLACE.match(text)
+    if not match:
+        return None
+    letters = text[: match.end(1) + (1 if len(text) > 1 and text[1:2].casefold() == text[0].casefold() else 0)]
+    number = int(match.group(2)) if match.group(2) else 0
+    return letters.upper() + (str(number) if number else "")
+
+
+def _side(tags, keys) -> str | None:
+    for key in keys:
+        raw = _raw_value(tags, key)
+        if raw is None:
+            continue
+        side = parse_side(raw)
+        if side:
+            return side
+    return None
+
+
 def parse_year(value) -> int | None:
     """The year in a date tag: "1979", "1979-11-30", "2001-03-12T08:00:00Z",
     "30/11/1979". None when there is none."""
@@ -492,7 +526,8 @@ def extract_track_metadata(file_path: str) -> dict:
     artist = MULTI_VALUE_JOINER.join(artist_values) if artist_values else None
     album_artist = _joined(tags, _ALBUM_ARTIST_KEYS, repair)
     genre = _joined(tags, _GENRE_KEYS, repair)
-    track_number = _position(tags, _TRACK_KEYS)
+    track_side = _side(tags, _TRACK_KEYS)
+    track_number = None if track_side else _position(tags, _TRACK_KEYS)
     disc_number = _position(tags, _DISC_KEYS)
 
     compilation = _flag(tags, _COMPILATION_KEYS)
@@ -513,6 +548,7 @@ def extract_track_metadata(file_path: str) -> dict:
         "raw_album": album,
         "raw_genre": genre,
         "track_number": track_number,
+        "track_side": track_side,
         "disc_number": disc_number,
         "year": _year(tags),
         "compilation": compilation,

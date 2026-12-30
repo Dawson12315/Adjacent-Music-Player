@@ -182,10 +182,54 @@ _MEDIUM_HELPERS = {"enhanced", "hybrid", "shm", "audio", "video", "copy", "contr
 _MEDIUM_PHRASES = re.compile(r"\b(blu|digital)[\s_-]*(ray|media)\b")
 _INCHES = re.compile(r"^(?:7|10|12)(?:\"|''|in)?$")
 
+# The names MusicBrainz gives the media a release comes on. Taggers that
+# file by them (Lidarr's default is "{Medium Format} {medium:00}") write a
+# disc's folder as one of these and a number: "CD-R 01", "Shellac 02",
+# "Hybrid SACD (CD layer) 01". The catalogue's list is closed, and this is
+# the whole of it but "Other", which is what folders are called anyway.
+_MEDIUM_NAMES = (
+    "Compact Disc", "Copy Control CD", "Data CD", "DTS CD", "Enhanced CD", "HDCD", "Mixed Mode CD", "CD-R",
+    "8cm CD", "Blu-spec CD", "Minimax CD", "SHM-CD", "HQCD", "CD+G", "8cm CD+G", "Vinyl", "Flexi-disc",
+    "Digital Media", "Cassette", "Microcassette", "DVD", "DVD-Audio", "DVD-Video", "SACD", "Hybrid SACD",
+    "SHM-SACD", "DualDisc", "MiniDisc", "Blu-ray", "Blu-ray-R", "HD-DVD", "VCD", "SVCD", "CDV", "UMD", "Shellac",
+    "Acetate", "SD card", "slotMusic", "Betamax", "Cartridge", "HiPac", "PlayTape", "CED", "DAT", "DCC",
+    "DVDplus", "Edison Diamond Disc", "Floppy Disk", "Zip Disk", "LaserDisc", "Download Card", "Pathé disc",
+    "Piano roll", "Playbutton", "Reel-to-reel", "Tefifon", "USB Flash Drive", "VHD", "VHS", "VinylDisc",
+    "Wax Cylinder",
+)
+# A size before the name ('7" Vinyl', '3.5" Floppy Disk', "12 inch Shellac")
+# and whatever stands in brackets after it ("(CD layer)", "(DVD-Video
+# side)") say which of a medium's kinds it is, not what it is.
+_MEDIUM_SIZE = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})?)\s*(?:\"|''|in\b\.?|inch\b|cm\b)?\s*")
+_BRACKETED = re.compile(r"\s*[\(\[][^\(\)\[\]]*[\)\]]")
+
+
+def _medium_key(text: str) -> str:
+    return "".join(char for char in text.casefold() if char.isalnum())
+
+
+_MEDIUM_KEYS = {_medium_key(name) for name in _MEDIUM_NAMES}
+
+
+def _is_medium_name(text: str) -> bool:
+    """Whether the text is what a medium is called, with or without its
+    size and its bracketed kind."""
+    plain = _BRACKETED.sub("", text.replace("”", '"').replace("″", '"')).strip()
+    if not plain:
+        return False
+    if _medium_key(plain) in _MEDIUM_KEYS:
+        return True
+    sized = _MEDIUM_SIZE.sub("", plain, count=1)
+    return sized != plain and _medium_key(sized) in _MEDIUM_KEYS
+
 
 def _medium_folder_number(name: str) -> Optional[int]:
     """The disc a folder named after its medium is, or None."""
-    lowered = _MEDIUM_PHRASES.sub(r"\1\2", name.strip().casefold().replace("”", '"').replace("″", '"'))
+    stripped = name.strip()
+    numbered = re.match(r"^(?P<medium>.*\S)[\s_-]+(?P<number>\d{1,2})$", stripped)
+    if numbered and _is_medium_name(numbered.group("medium")):
+        return int(numbered.group("number")) or None
+    lowered = _MEDIUM_PHRASES.sub(r"\1\2", stripped.casefold().replace("”", '"').replace("″", '"'))
     words = [word for word in re.split(r"[\s_-]+", lowered) if word]
     if len(words) < 2 or not re.fullmatch(r"\d{1,2}", words[-1]):
         return None
@@ -3606,6 +3650,8 @@ def _release_details(content: str) -> Tuple[bool, Optional[int]]:
 
 
 def _medium_words_only(text: str) -> bool:
+    if _is_medium_name(text):
+        return True
     lowered = _MEDIUM_PHRASES.sub(r"\1\2", text.strip().casefold())
     words = [word for word in re.split(r"[\s_-]+", lowered) if word]
     return bool(words) and any(word in _MEDIUM_WORDS for word in words) and all(

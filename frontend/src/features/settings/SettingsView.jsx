@@ -9,6 +9,7 @@ import { describeWatch } from "./watchStatus";
 import { LyricsGenerationCard } from "./LyricsGenerationCard";
 import { AudioAnalysisCard } from "./AudioAnalysisCard";
 import { MusicDataCard } from "./MusicDataCard";
+import { KeptNamesCard } from "./KeptNamesCard";
 import { LookupCard } from "./LookupCard";
 import { useAuth } from "../../contexts/AuthContext";
 import { useLibrary } from "../../contexts/LibraryContext";
@@ -389,6 +390,7 @@ export function SettingsView() {
           <AudioAnalysisCard settings={settings} updateField={updateField} toggleField={toggleField} />
           <MusicDataCard settings={settings} updateField={updateField} toggleField={toggleField} />
           <LookupCard settings={settings} toggleField={toggleField} onLibraryChanged={refreshLibrary} savedCount={savedCount} />
+          <KeptNamesCard onLibraryChanged={refreshLibrary} />
         </div>
       </section>
 

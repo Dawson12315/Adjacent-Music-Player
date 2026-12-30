@@ -520,12 +520,21 @@ def resolve_track_fields(
 
     # --- positions -----------------------------------------------------
     track_number = metadata.get("track_number")
+    # "B1": the first song of a record's second side (see `parse_side`).
+    side = _text(metadata.get("track_side"))
     if track_number:
         track_number, sources["track_number"] = int(track_number), "tag"
     elif name.track_number and not (folders.playlist and not album) and not (name.counted and title_source == "tag"):
         # (A number on a file in a playlist's folder is its place in the
         # list, not on a record.)
         track_number, sources["track_number"] = name.track_number, "filename"
+    elif side:
+        # Its place on its side, until the record's files are seen
+        # together and counted through (`library_grouping.settle_places`).
+        # A single's "A" and "B" are its first and second song.
+        digits = "".join(char for char in side if char.isdigit())
+        track_number = int(digits) if digits else ord(side[-1]) - ord("A") + 1
+        sources["track_number"] = "side"
     elif placeholder_number:
         track_number, sources["track_number"] = placeholder_number, "tag"
     else:
@@ -560,7 +569,25 @@ def resolve_track_fields(
     else:
         year, sources["year"] = None, "none"
 
+    # What else the file said, kept for the passes that settle a record
+    # once its files are seen together: the number in its name where the
+    # tag's was used, the side its tag names, the record its folder names
+    # where the tag names another, and the disc its folder is where the
+    # tag says another.
+    seen: dict = {}
+    if name.track_number and not (folders.playlist and not album):
+        seen["name_track"] = name.track_number
+    if side:
+        seen["side"] = side
+    if album_source == "tag" and folders.album and not _same_record(album, folders.album):
+        seen["folder_album"] = normalize_album(folders.album)
+        if folders.year:
+            seen["folder_year"] = folders.year
+    if folders.disc_number and sources["disc_number"] == "tag" and folders.disc_number != disc_number:
+        seen["folder_disc"] = folders.disc_number
+
     return {
+        "seen": seen,
         "title": title,
         "artist": artist,
         "album": album,

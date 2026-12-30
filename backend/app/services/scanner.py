@@ -22,16 +22,20 @@ from app.services.library_grouping import (
     album_folder_of,
     fill_album_covers,
     infer_album_artists,
+    separate_releases,
+    settle_places,
 )
 from app.services.lyrics_files import is_sidecar_name, lyrics_from_file
 from app.services.metadata import extract_track_metadata
 from app.services.metadata_normalizer import (
     normalize_album,
+    normalize_artist,
     normalize_artist_name,
     normalize_primary_artist,
     normalize_title,
 )
 from app.services.musicbrainz_backfill_runner import start_musicbrainz_backfill_background
+from app.services.older_readers import older_album, older_artists, older_title
 from app.services.track_flags import note_lyrics_text
 from app.services.track_resolution import (
     folder_consensus,
@@ -75,7 +79,10 @@ _PREVIOUSLY_UNREAD_SUFFIXES = (".m4a", ".mp4", ".aac")
 #   1 (or none): before 25 Dec 2026.
 #   2: the year, the disc a folder names, the compilation flag, the id a
 #      tagger wrote, and the record of where each field came from.
-SCAN_VERSION = 2
+#   3: what else the file says beside what was taken (the number in its
+#      name, the side its tag names, the record its folder names), for the
+#      passes that settle a record once its files are seen together.
+SCAN_VERSION = 3
 
 # The fields a row's scan record notes: what the scanner derived, and from
 # where. A re-read replaces a field only while the row still holds the value
@@ -153,6 +160,8 @@ def record_of(fields: dict) -> dict:
     record = {name: [sources.get(name, "none"), fields.get(name)] for name in RECORDED_FIELDS}
     # A row holds "no album artist" as an empty string; so does its record.
     record["album_artist"][1] = record["album_artist"][1] or ""
+    if fields.get("seen"):
+        record["_seen"] = fields["seen"]
     return record
 
 
@@ -192,6 +201,25 @@ def _held_by_lookup(record: dict, name: str, current, sources: dict, derived) ->
     return False
 
 
+def _kept_from_older_build(record: dict, name: str, current) -> bool:
+    """Whether a name is one an older build's list gave the row (see
+    services/older_readers.py) and the row still shows. It stays through a
+    re-read, as a person's correction does, until it is put back from the
+    list in Settings; the day the file's own tag for it is edited, the file
+    wins."""
+    entry = record.get(name)
+    return isinstance(entry, list) and len(entry) > 2 and entry[0] == "renamed" and _same(entry[1], current)
+
+
+def _kept_in_place_of(entry, read, shown) -> bool:
+    """Whether `entry`, a row's record of its artist, keeps `shown` in place
+    of `read`, the name the file gives."""
+    if not (isinstance(entry, list) and len(entry) > 2 and entry[0] == "renamed" and isinstance(entry[2], dict)):
+        return False
+    was = (entry[2].get("was") or [None, None])[1]
+    return bool(read and shown) and _same(was, read) and not _same(read, shown)
+
+
 def is_untouched(record: dict, field: str, current) -> bool:
     """Whether the row still holds what the scanner put there."""
     entry = record.get(field)
@@ -222,6 +250,13 @@ def legacy_record(track, fields: dict, file_path: str) -> dict:
     rule here recognises ("Abba" for a file tagged "ABBA", from when names
     were retyped in title case) is taken for a correction and stays until
     someone fixes it by hand.
+
+    What older builds are known to have done to a name is recognised
+    (services/older_readers.py). A title with its "(Instrumental)" taken
+    off and an artist given capitals are that reader's work, and follow
+    the file on a re-read. A name its built-in list changed is neither the
+    file's nor a person's: it is marked "renamed", kept as it is, and
+    listed in Settings where it can be put back.
     """
     def folded(value) -> str:
         return _loose(re.sub(r"[\W_]+", " ", str(value or "")))
@@ -253,12 +288,35 @@ def legacy_record(track, fields: dict, file_path: str) -> dict:
             # may be an old reader's doing or someone's correction,
             # and nothing tells the two apart, so it is kept.
             pieces = {_spaced(raw), _spaced(normalise(raw))}
+            listed: set[str] = set()
             if name == "artist":
                 first = _FIRST_CREDIT.split(raw)[0]
                 pieces |= {_spaced(first), _spaced(normalize_artist_name(first))}
-            record[name] = ["tag", current] if _spaced(current) in pieces else ["edit", None]
+                for older, by_list in older_artists(pieces | {_spaced(normalize_artist(raw))}).items():
+                    (listed if by_list else pieces).add(older)
+            elif name == "title":
+                pieces.add(_spaced(older_title(normalise(raw))))
+            else:
+                listed.add(_spaced(older_album(normalise(raw))))
+            if _spaced(current) in pieces:
+                record[name] = ["tag", current]
+            elif _spaced(current) in listed:
+                note = {"was": [sources.get(name, "none"), fields.get(name)], "from": "older build"}
+                if name == "artist":
+                    note["was_artists"] = list(fields.get("artists") or [])
+                record[name] = ["renamed", current, note]
+            else:
+                record[name] = ["edit", None]
     for name in ("album_artist", "track_number", "disc_number", "year"):
         record[name] = ["legacy", getattr(track, name, None)]
+    # The artist a record is filed under went through the same list (a
+    # record by one act, this song on it by another).
+    shown, read = track.album_artist, fields.get("album_artist")
+    if shown and read and not _same(shown, read):
+        if any(by_list and older == _spaced(shown) for older, by_list in older_artists({read}).items()):
+            record["album_artist"] = [
+                "renamed", shown, {"was": [sources.get("album_artist", "none"), read], "from": "older build"}
+            ]
     return record
 
 
@@ -297,6 +355,15 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
         derived = fields.get(name)
         if _held_by_lookup(record, name, current, sources, derived):
             continue
+        if _kept_from_older_build(record, name, current) and not (mode == "changed" and tag_changed[name]):
+            # Kept, with what the file says today noted beside it: that is
+            # what it is put back to.
+            note = dict(record[name][2]) if isinstance(record[name][2], dict) else {}
+            note["was"] = [sources.get(name, "none"), derived]
+            if name == "artist":
+                note["was_artists"] = list(fields.get("artists") or [])
+            noted[name] = ["renamed", current, note]
+            continue
         free = is_untouched(record, name, current)
         if mode == "top-up":
             take = False
@@ -327,9 +394,23 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
         derived = fields.get(name)
         if _held_by_lookup(record, name, current, sources, derived):
             continue
+        kept = None
         if name == "album_artist":
             derived = derived or ""
             fill = not current
+            if _kept_from_older_build(record, name, current):
+                # Kept as the artist's name is, until the file's own tag
+                # for it is edited.
+                note = dict(record[name][2]) if isinstance(record[name][2], dict) else {}
+                if not (mode == "changed" and not _same((note.get("was") or [None, None])[1], derived)):
+                    note["was"] = [sources.get(name, "none"), derived]
+                    noted[name] = ["renamed", current, note]
+                    continue
+            if _kept_in_place_of(noted.get("artist"), derived, track.artist):
+                # The record is this artist's, and the artist is shown
+                # under a name kept from an older build: so is the record,
+                # or it would be filed under a second spelling of them.
+                kept = track.artist
         else:
             fill = current is None
         if mode == "top-up":
@@ -344,7 +425,10 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
             # stops before then must not leave the album split.
             if name == "album_artist" and current and not derived and (record.get(name) or [None])[0] == "group":
                 take = False
-        if take:
+        if take and kept:
+            setattr(track, name, kept)
+            noted[name] = ["renamed", kept, {"was": [sources.get(name, "none"), derived], "from": "older build"}]
+        elif take:
             setattr(track, name, derived)
             noted[name] = [sources.get(name, "none"), derived]
 
@@ -363,6 +447,10 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
         _store_lyrics(db, track.id, lyrics)
         track.lyrics_checked_at = datetime.utcnow()
 
+    if fields.get("seen"):
+        noted["_seen"] = fields["seen"]
+    else:
+        noted.pop("_seen", None)
     track.scan_record = json.dumps(noted, ensure_ascii=False)
     track.scan_version = SCAN_VERSION
     return renamed
@@ -1198,9 +1286,12 @@ def scan_directory(
             db.commit()
 
         # What can only be settled with the files seen together: one
-        # spelling per name, the artist a record is filed under, its cover.
+        # spelling per name, the artist a record is filed under, two
+        # releases under one name, a place for every song, the cover.
         respelled = {"artists": 0, "albums": 0}
         regrouped = 0
+        separated = 0
+        placed = 0
         covers = 0
         if derived_ids:
             try:
@@ -1214,6 +1305,16 @@ def scan_directory(
             except Exception:  # noqa: BLE001
                 db.rollback()
                 logger.exception("Could not settle album artists after the scan")
+            try:
+                separated = separate_releases(db, touched_folders, within=str(base_path) if base_path else None)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not tell releases apart after the scan")
+            try:
+                placed = settle_places(db, touched_folders)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not settle track numbers after the scan")
             try:
                 covers = fill_album_covers(db, touched_folders)
             except Exception:  # noqa: BLE001
@@ -1245,6 +1346,13 @@ def scan_directory(
                 respelled["artists"],
                 respelled["albums"],
             )
+        if separated or placed:
+            logger.info(
+                "After the scan: %s tracks of a second release under one name told apart, "
+                "%s tracks given a place of their own on their record.",
+                separated,
+                placed,
+            )
 
         report_progress()
         logger.info(
@@ -1273,6 +1381,8 @@ def scan_directory(
             "reread": reread_count,
             "copies_skipped": copies_skipped,
             "regrouped": regrouped,
+            "separated": separated,
+            "placed": placed,
             "covers": covers,
             "respelled": respelled,
         }

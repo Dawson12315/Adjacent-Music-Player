@@ -87,7 +87,7 @@ MAX_RELEASES_FETCHED = 3
 RETRY_AFTER = timedelta(days=30)
 
 _VARIOUS_ARTISTS_ID = "89ad4ac3-39f7-470e-963a-56509c546377"
-_SOURCES_NEVER_CHANGED = ("tag", "edit")
+_SOURCES_NEVER_CHANGED = ("tag", "edit", "renamed")
 
 
 # ------------------------------------------------------------------ comparing

@@ -484,7 +484,7 @@ def test_an_older_rows_names_wait_for_a_reread_and_its_gaps_are_filled_at_once(d
     assert (rows["03 - Ripped.flac"]["year"], rows["03 - Ripped.flac"]["disc_number"]) == (2019, 2)
     assert rows["video.mp3"]["title"] == "Sweep Upgrade Singer - Downloaded (Official Video)"
     assert rows["video.mp3"]["artist"] == "SweepUpgradeSingerVEVO"
-    assert all(row["scan_version"] == 2 for row in rows.values())
+    assert all(row["scan_version"] == 3 for row in rows.values())
 
     # And the scan after that has nothing left to do.
     again = _scan(library, monkeypatch)

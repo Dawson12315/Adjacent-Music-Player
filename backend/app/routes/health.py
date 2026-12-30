@@ -29,7 +29,7 @@ def session_days() -> int:
 
 # Bumped whenever a client-facing route or field is added. Clients compare it
 # with the version they were built against.
-API_VERSION = 28
+API_VERSION = 29
 
 # The oldest mobile build this API still serves whole.
 MIN_CLIENT_VERSION = "1.0.31"
@@ -130,6 +130,13 @@ CAPABILITIES = [
     # /scan/lookups lists every field it filled; POST /scan/lookups/run,
     # /stop and /undo start it, stop it and put fields back.
     "scan-lookups",
+    # API 29: the scanner no longer shows any artist or album under another
+    # name than its files give. The names an older build's list had already
+    # changed in a library are kept, listed by GET /scan/kept-names and put
+    # back by POST /scan/kept-names/put-back. A scan's result also counts
+    # `separated` (songs of a second release under one name told apart) and
+    # `placed` (songs given a place of their own on their record).
+    "scan-kept-names",
 ]
 
 _FFMPEG_AVAILABLE = shutil.which("ffmpeg") is not None
