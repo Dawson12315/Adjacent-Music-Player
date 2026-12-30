@@ -134,6 +134,11 @@ export function ScanProvider({ children }) {
         added: 0,
         error: null,
         reread,
+        // The scan before this one may have been the watcher's or the daily
+        // one; until the next poll answers, this one is the button's.
+        source: "manual",
+        started_at: Date.now() / 1000,
+        folders: null,
       }));
       notify(reread ? "Reading every file again." : "Library scan started.");
     } else {

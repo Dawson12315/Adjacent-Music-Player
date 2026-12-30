@@ -363,6 +363,49 @@ def test_a_skipped_run_leaves_the_running_jobs_lock_alone(client, db_session_fac
         _release(db_session_factory, name)
 
 
+def test_the_daily_scan_says_what_it_is_while_it_runs(client, monkeypatch):
+    """While a scan runs the clients grey their Scan button out, so the
+    progress has to say what is running and that it is moving. The daily scan
+    used to report itself as one started from the button."""
+    import threading
+
+    from app.services import scan_runner, scheduler
+
+    reading = threading.Event()
+    go_on = threading.Event()
+
+    def slow_scan(base_path, limit=20, progress_callback=None, within=None, reread=False):
+        progress_callback(300, 0)
+        reading.set()
+        assert go_on.wait(timeout=20)
+        progress_callback(700, 0)
+        return {"added": 0, "files_seen": 700, "topped_up": 700}
+
+    monkeypatch.setattr(scan_runner, "scan_directory", slow_scan)
+
+    scheduler._run_scan_job()
+    try:
+        assert reading.wait(timeout=20)
+        progress = scan_runner.get_scan_progress()
+        assert progress["is_running"] is True
+        assert progress["source"] == "scheduled"
+        # Nothing new is found, and the count of files read still moves.
+        assert (progress["files_seen"], progress["added"]) == (300, 0)
+        assert progress["started_at"] is not None and progress["finished_at"] is None
+
+        # A second scan is refused, which is what greys the button out.
+        assert scan_runner.start_scan_background(5) == {"started": False, "reason": "already_running"}
+        assert scan_runner.get_scan_progress()["source"] == "scheduled"
+    finally:
+        go_on.set()
+        scan_runner._scan_thread.join(timeout=20)
+
+    progress = scan_runner.get_scan_progress()
+    assert progress["is_running"] is False and progress["last_result"] == "completed"
+    assert (progress["files_seen"], progress["summary"]["topped_up"]) == (700, 700)
+    assert progress["source"] == "scheduled"
+
+
 def test_staleness_is_measured_from_the_heartbeat(client, db_session_factory):
     from app.models.job_lock import JobLock
     from app.services.job_locking import STALE_LOCK_MINUTES, try_acquire_job_lock

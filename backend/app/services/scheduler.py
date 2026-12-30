@@ -60,7 +60,9 @@ def _run_scan_job():
     # nothing was running while the nightly scan was an hour in.
     from app.services.scan_runner import start_scan_background
 
-    result = start_scan_background(limit=100000)
+    # Named, so a client can say the daily scan is what is running rather
+    # than leave an admin wondering who pressed the button.
+    result = start_scan_background(limit=100000, source="scheduled")
     if result["started"]:
         logger.info("Scheduled scan started")
     else:

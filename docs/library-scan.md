@@ -415,6 +415,16 @@ After an update that reads files better:
   takes a while; nothing is lost if it is interrupted, and it can be run
   again.
 
+That next scan opens every file once, so it takes as long as reading the
+whole library: over a network share, tens of thousands of files can take
+most of an hour. With **Watch folder for new files** on it starts by itself
+when the server comes back up after the update. Only one scan runs at a
+time, so the scan buttons in Settings are greyed out until it ends. While
+it runs, the button counts the files read (the count of tracks added stays
+at 0 when there is nothing new, which is the usual case here), and the line
+under it says what started the scan: the button, the daily scan, or the
+folder watcher.
+
 A name you corrected in Adjacent stays until you edit that tag in the file
 itself; then the file's newer word wins.
 

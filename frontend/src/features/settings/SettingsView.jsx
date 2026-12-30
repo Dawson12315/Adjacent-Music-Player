@@ -5,6 +5,7 @@ import { AppearancePanel } from "./AppearancePanel";
 import { ServerPanel } from "./ServerPanel";
 import { ThisBrowserPanel } from "./ThisBrowserPanel";
 import { useAppSettings } from "./useAppSettings";
+import { describeScan } from "./scanStatus";
 import { describeWatch } from "./watchStatus";
 import { LyricsGenerationCard } from "./LyricsGenerationCard";
 import { AudioAnalysisCard } from "./AudioAnalysisCard";
@@ -45,6 +46,9 @@ export function SettingsView() {
   }, [isAdmin, refreshProgress]);
 
   const watchLine = describeWatch(scanProgress?.watch, { wanted: settings.watch_enabled });
+
+  // What the two scan cards say while a scan runs; null when none is.
+  const scanCards = describeScan(scanProgress);
 
   // Counts the saves, for a card whose server side changes with one.
   const [savedCount, setSavedCount] = useState(0);
@@ -204,12 +208,17 @@ export function SettingsView() {
                   onClick={() => setConfirmAction("scan_library")}
                   disabled={isScanning}
                 >
-                  {isScanning
-                    ? `Scanning… ${(scanProgress?.added ?? 0).toLocaleString()} added`
-                    : "Scan library now"}
+                  {scanCards ? scanCards.scan.label : "Scan library now"}
                 </button>
               </div>
             )}
+
+            {scanCards?.scan.line ? (
+              <div className={`watch-status watch-status--${scanCards.scan.line.tone}`} role="status">
+                <span className="watch-status__dot" aria-hidden="true" />
+                <span>{scanCards.scan.line.text}</span>
+              </div>
+            ) : null}
           </div>
 
           <div className="settings-card">
@@ -248,12 +257,17 @@ export function SettingsView() {
                   onClick={() => setConfirmAction("reread_library")}
                   disabled={isScanning}
                 >
-                  {isScanning && scanProgress?.reread
-                    ? `Reading… ${(scanProgress?.files_seen ?? 0).toLocaleString()} files`
-                    : "Read every file again"}
+                  {scanCards ? scanCards.reread.label : "Read every file again"}
                 </button>
               </div>
             )}
+
+            {scanCards?.reread.line ? (
+              <div className={`watch-status watch-status--${scanCards.reread.line.tone}`} role="status">
+                <span className="watch-status__dot" aria-hidden="true" />
+                <span>{scanCards.reread.line.text}</span>
+              </div>
+            ) : null}
           </div>
 
           <div className="settings-card">
