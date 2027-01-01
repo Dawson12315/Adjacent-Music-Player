@@ -3,7 +3,12 @@ from typing import Optional, List
 
 # Names that contain a separator and are one act. Splitting these made
 # "Dunn", "Wind" and "The Creator" into artists of their own and removed the
-# band from the index. Matched case-insensitively, whole string.
+# band from the index. Matched case-insensitively: the whole of an artist
+# field, or a name inside a list of them ("Hale & Wren, Ada Vale").
+#
+# This list is the one place the scanner goes by names it was given. A
+# name that is not on it is one act only by its shape (a leader and "his"
+# band) or, for a guest, by the library having an artist of that name.
 _PROTECTED_AS_WRITTEN = (
     "Brooks & Dunn",
     "Earth, Wind & Fire",
@@ -250,8 +255,9 @@ def split_artist_names(artist_value: Optional[str]) -> List[str]:
             # "Beatles, The": how a shelf files The Beatles.
             parts.append(f"The {filed.group(1).strip()}")
             continue
-        held = _NAME_SUFFIX.sub(lambda match: _KEPT_COMMA + match.group(1), piece)
-        parts.extend(part.replace(_KEPT_COMMA, ", ") for part in _SPLIT_PATTERN.split(held))
+        # What is left is a list. A name inside it that is one act is one
+        # act there too: "Hale & Wren, Ada Vale" is two names, not three.
+        parts.extend(_names_between(piece, _SPLIT_PATTERN))
 
     cleaned: List[str] = []
     seen: set[str] = set()
@@ -271,6 +277,114 @@ def split_artist_names(artist_value: Optional[str]) -> List[str]:
     return cleaned
 
 
+# Between the names of a guest list: what `_SPLIT_PATTERN` cuts at, and the
+# words such a list is written with: "A, B and C", "A, B, and C", "A w/ B".
+# An "and" before "the", "his", "her" or "their" is left alone: what follows
+# is the band of whoever stands before it ("Ada Vale and the Low Tide").
+_GUEST_SEPARATOR = re.compile(
+    r"\s+w/\s*|\s*[;/]\s*|\s*&\s*|\s*,\s*(?:and\s+)?|\s+and\s+(?!(?:the|his|her|their)\s)",
+    flags=re.IGNORECASE,
+)
+# A list longer than this is not searched for names that span a separator:
+# every stretch of it would be tried, and no list of guests is that long.
+_LONGEST_SEARCHED_LIST = 24
+
+
+def _with_its_letter(text: str, spans: List[tuple[int, int]], known=None) -> List[tuple[int, int]]:
+    """The spans of a list, without a cut made before a single letter by
+    "and" or "&": "Tides and I" is a name that ends in a word. The letter
+    is an act of its own where the library has an artist of that name."""
+    joined: List[tuple[int, int]] = []
+    for start, end in spans:
+        if joined and end - start == 1 and text[start].isalpha():
+            between = text[joined[-1][1] : start].strip().casefold()
+            if between in ("and", "&") and not (known is not None and known(text[start:end])):
+                joined[-1] = (joined[-1][0], end)
+                continue
+        joined.append((start, end))
+    return joined
+
+
+def _one_act_of(candidate: str, pieces: int, known=None) -> Optional[str]:
+    """The one act a stretch of a list is, or None: a name on the list at
+    the top of this file, one with the shape of one (a leader and "his"
+    band, "Beatles, The"), or an artist the library has (`known`)."""
+    if candidate.casefold() in PROTECTED_ARTIST_NAMES:
+        return candidate
+    spelled = protected_spelling(candidate)
+    if spelled:
+        return spelled
+    filed = _FILED_UNDER_THE.match(candidate)
+    if filed:
+        return f"The {filed.group(1).strip()}"
+    if pieces == 2 and is_one_act(candidate):
+        return candidate
+    if known is not None and known(candidate):
+        return candidate
+    return None
+
+
+def _names_between(text: str, separator, known=None, letters: bool = False) -> List[str]:
+    """The names of a list cut at `separator`, each as it is written. A
+    stretch of the list that is one act (`_one_act_of`) is one name, the
+    longest such stretch first; "Jr." stays with the name it ends."""
+    held = _NAME_SUFFIX.sub(lambda match: _KEPT_COMMA + match.group(1), text)
+    spans: List[tuple[int, int]] = []
+    start = 0
+    for match in separator.finditer(held):
+        if match.start() > start:
+            spans.append((start, match.start()))
+        start = match.end()
+    if start < len(held):
+        spans.append((start, len(held)))
+    if letters:
+        spans = _with_its_letter(held, spans, known)
+
+    names: List[str] = []
+    index = 0
+    searched = len(spans) <= _LONGEST_SEARCHED_LIST
+    while index < len(spans):
+        taken = None
+        if searched:
+            for last in range(len(spans) - 1, index, -1):
+                stretch = held[spans[index][0] : spans[last][1]].replace(_KEPT_COMMA, ", ")
+                taken = _one_act_of(stretch, last - index + 1, known)
+                if taken:
+                    index = last + 1
+                    break
+        if not taken:
+            taken = held[spans[index][0] : spans[index][1]].replace(_KEPT_COMMA, ", ")
+            index += 1
+        names.append(taken)
+    return names
+
+
+def split_guest_names(text: Optional[str], known=None) -> List[str]:
+    """The acts a list of guests names, each as it is written.
+
+    A guest list is written with more than an artist field is ("A, B and
+    C", "A w/ B"), so it is cut at more; and a name inside it that holds a
+    separator of its own is one act all the same: "Tyler, The Creator &
+    Ada Vale" is two names, not three. Such a name is known by the list
+    above, by its shape (a leader and "his" band, "Jr."), or by the library
+    having an artist of that name: `known` answers that for a name, when
+    whoever calls has a library to ask.
+    """
+    raw = (text or "").strip().strip(",;&").strip()
+    if not raw:
+        return []
+
+    cleaned: List[str] = []
+    seen: set[str] = set()
+    for name in _names_between(raw, _GUEST_SEPARATOR, known, letters=True):
+        name = name.strip()
+        if not name or name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        cleaned.append(name)
+    return cleaned
+
+
 # "feat. X", "ft X", "featuring X" and the older "f/ X" and "w/ X".
 _FEATURE_PATTERN = re.compile(
     r"[\(\[]?\s*(?:\b(?:feat\.?|ft\.?|featuring)\s+|(?<![^\s\(\[])[fw]/\s*)([^\)\]]+)[\)\]]?",
@@ -278,7 +392,7 @@ _FEATURE_PATTERN = re.compile(
 )
 
 
-def extract_featured_artists(text: Optional[str]) -> List[str]:
+def extract_featured_artists(text: Optional[str], known=None) -> List[str]:
     """Every name after a feat./ft./featuring, wherever it sits in the text."""
     if not text:
         return []
@@ -287,7 +401,7 @@ def extract_featured_artists(text: Optional[str]) -> List[str]:
     seen: set[str] = set()
 
     for match in _FEATURE_PATTERN.findall(text):
-        for part in re.split(r"\s*&\s*|\s*,\s*|\s+and\s+", match, flags=re.IGNORECASE):
+        for part in split_guest_names(match, known):
             name = part.strip()
             if not name:
                 continue

@@ -3,7 +3,7 @@ import shutil
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from sqlalchemy import func
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.db import get_db
@@ -65,22 +65,42 @@ def paginate_flat(items: list, limit: int | None, offset: int):
         "has_more": offset + len(page) < len(items),
     }
 
+def listed_artists(db: Session, *columns, guests: bool = False):
+    """The artists the library lists, one row a name, as a query to order
+    and page: `columns` are what each row carries beside the name.
+
+    A name is listed when some song is its own: it is that song's artist,
+    or the artist of the record the song is on. A name that is only ever a
+    guest on other people's songs ("Salt (feat. Ada Vale)") is credited
+    under each of those songs and opens a page of them from there, and is
+    not a line in the list: a library of 50,000 songs names some 2,500
+    guests, most of them once. `guests` lists them too.
+    """
+    query = db.query(TrackArtist.artist_name.label("artist_name"), *columns).filter(
+        TrackArtist.artist_name.isnot(None)
+    )
+    if not guests:
+        # Both sides lowered by the same function, as everywhere a name
+        # is matched (see `get_mobile_artist_tracks`).
+        name = func.lower(TrackArtist.artist_name)
+        own = or_(name == func.lower(Track.artist), name == func.lower(Track.album_artist))
+        query = query.join(Track, Track.id == TrackArtist.track_id).having(
+            func.max(case((own, 1), else_=0)) == 1
+        )
+    return query.group_by(TrackArtist.artist_name)
+
+
 ARTIST_ARTWORK_DIR = "data/uploads/artists"
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 @router.get("/artists", tags=["artists"])
 def list_artists(
+    guests: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    artists = (
-        db.query(TrackArtist.artist_name)
-        .filter(TrackArtist.artist_name.isnot(None))
-        .group_by(TrackArtist.artist_name)
-        .order_by(func.lower(TrackArtist.artist_name))
-        .all()
-    )
+    artists = listed_artists(db, guests=guests).order_by(func.lower(TrackArtist.artist_name)).all()
 
     return [artist[0] for artist in artists if artist[0]]
 
@@ -89,6 +109,7 @@ def list_artists(
 def list_mobile_artists(
     limit: int | None = Query(None, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    guests: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -96,26 +117,15 @@ def list_mobile_artists(
     # page and slice the list in Python, so a 1,000-artist library paid for
     # the whole index twice per sign-in; the artwork and album-count lookups
     # now cover only the page, in chunks that fit SQLite's parameter limit.
-    grouped = (
-        db.query(
-            TrackArtist.artist_name.label("artist_name"),
-            func.count(func.distinct(TrackArtist.track_id)).label("track_count"),
-        )
-        .filter(TrackArtist.artist_name.isnot(None))
-        .group_by(TrackArtist.artist_name)
-        .order_by(func.lower(TrackArtist.artist_name))
-    )
+    grouped = listed_artists(
+        db, func.count(func.distinct(TrackArtist.track_id)).label("track_count"), guests=guests
+    ).order_by(func.lower(TrackArtist.artist_name))
 
     if limit is None:
         artist_rows = grouped.all()
         total = len(artist_rows)
     else:
-        total = (
-            db.query(func.count(func.distinct(TrackArtist.artist_name)))
-            .filter(TrackArtist.artist_name.isnot(None))
-            .scalar()
-            or 0
-        )
+        total = db.query(func.count()).select_from(listed_artists(db, guests=guests).subquery()).scalar() or 0
         artist_rows = grouped.offset(offset).limit(limit).all()
 
     page_names = [row.artist_name for row in artist_rows if row.artist_name]
@@ -163,6 +173,7 @@ def list_mobile_artists(
 
 @router.get("/mobile/artists/letters", tags=["mobile"])
 def mobile_artist_letters(
+    guests: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -171,13 +182,7 @@ def mobile_artist_letters(
     Every letter in one answer; `section-index` below answers for one, and
     reads the whole index each time it is asked.
     """
-    rows = (
-        db.query(TrackArtist.artist_name.label("artist_name"))
-        .filter(TrackArtist.artist_name.isnot(None))
-        .group_by(TrackArtist.artist_name)
-        .order_by(func.lower(TrackArtist.artist_name))
-        .all()
-    )
+    rows = listed_artists(db, guests=guests).order_by(func.lower(TrackArtist.artist_name)).all()
     return {"total": len(rows), "letters": letter_index(row.artist_name for row in rows)}
 
 
@@ -186,17 +191,14 @@ def mobile_artist_letters(
 def get_mobile_artist_section_index(
     section: str = Query(..., pattern="^(\\$#|[A-Za-z])$"),
     search: str | None = Query(None),
+    guests: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     normalized_section = section.casefold()
     normalized_search = search.strip().casefold() if search else None
 
-    query = (
-        db.query(TrackArtist.artist_name.label("artist_name"))
-        .filter(TrackArtist.artist_name.isnot(None))
-        .group_by(TrackArtist.artist_name)
-    )
+    query = listed_artists(db, guests=guests)
 
     if normalized_search:
         query = query.filter(func.lower(TrackArtist.artist_name).contains(normalized_search))

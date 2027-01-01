@@ -18,12 +18,17 @@ from app.services.filename_metadata import (
     is_hidden_name,
 )
 from app.services.library_grouping import (
+    add_guest_credits,
     adopt_spellings,
+    artist_key,
+    artist_spellings,
+    credit_with_guests,
     album_folder_of,
     fill_album_covers,
     infer_album_artists,
     separate_releases,
     settle_places,
+    spelling_key,
 )
 from app.services.lyrics_files import is_sidecar_name, lyrics_from_file
 from app.services.metadata import extract_track_metadata
@@ -35,7 +40,7 @@ from app.services.metadata_normalizer import (
     normalize_title,
 )
 from app.services.musicbrainz_backfill_runner import start_musicbrainz_backfill_background
-from app.services.older_readers import older_album, older_artists, older_title
+from app.services.older_readers import older_album, older_artists, older_credit_reading, older_title
 from app.services.track_flags import note_lyrics_text
 from app.services.track_resolution import (
     folder_consensus,
@@ -211,6 +216,21 @@ def _kept_from_older_build(record: dict, name: str, current) -> bool:
     return isinstance(entry, list) and len(entry) > 2 and entry[0] == "renamed" and _same(entry[1], current)
 
 
+def _still_that_name(field: str, note: dict, derived) -> bool:
+    """Whether what a file gives today is still the name a kept name was
+    kept in place of, in this or another spelling. Where the reader has
+    come to read the file as someone else (a name that joined two acts,
+    now its first), the note stays as it was: what is noted there is what
+    the library shows the kept name *for*, on every other song too, and
+    one song read differently must not rename an artist's whole catalogue.
+    """
+    before = (note.get("was") or [None, None])[1]
+    if not before or not derived:
+        return True
+    key = spelling_key if field == "album" else artist_key
+    return key(str(before)) == key(str(derived))
+
+
 def _kept_in_place_of(entry, read, shown) -> bool:
     """Whether `entry`, a row's record of its artist, keeps `shown` in place
     of `read`, the name the file gives."""
@@ -296,6 +316,8 @@ def legacy_record(track, fields: dict, file_path: str) -> dict:
                     (listed if by_list else pieces).add(older)
             elif name == "title":
                 pieces.add(_spaced(older_title(normalise(raw))))
+                earlier = older_credit_reading(raw)
+                pieces |= {_spaced(earlier), _spaced(older_title(earlier))}
             else:
                 listed.add(_spaced(older_album(normalise(raw))))
             if _spaced(current) in pieces:
@@ -320,9 +342,13 @@ def legacy_record(track, fields: dict, file_path: str) -> dict:
     return record
 
 
-def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyrics="unread") -> bool:
+def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyrics="unread", spellings=None) -> bool:
     """Bring a known row up to what its file says. Returns whether a name
     (title, artist or album) changed.
+
+    `spellings` gives, when asked, how the library spells an artist (see
+    `library_grouping.artist_spellings`): for a guest added to credits
+    that are otherwise left as they are.
 
     `mode` is why the file was read again:
 
@@ -344,6 +370,7 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
     noted = dict(record)
     sources = fields.get("sources") or {}
     renamed = False
+    credits_written = False
 
     tag_changed = {
         "title": fields.get("raw_title") != track.raw_title,
@@ -359,9 +386,10 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
             # Kept, with what the file says today noted beside it: that is
             # what it is put back to.
             note = dict(record[name][2]) if isinstance(record[name][2], dict) else {}
-            note["was"] = [sources.get(name, "none"), derived]
-            if name == "artist":
-                note["was_artists"] = list(fields.get("artists") or [])
+            if _still_that_name(name, note, derived):
+                note["was"] = [sources.get(name, "none"), derived]
+                if name == "artist":
+                    note["was_artists"] = list(fields.get("artists") or [])
             noted[name] = ["renamed", current, note]
             continue
         free = is_untouched(record, name, current)
@@ -388,6 +416,16 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
             db.query(TrackArtist).filter(TrackArtist.track_id == track.id).delete(synchronize_session=False)
             for index, artist_name in enumerate(fields.get("artists") or []):
                 db.add(TrackArtist(track_id=track.id, artist_name=artist_name, position=index))
+            credits_written = True
+
+    # Whoever the title credits is a credit of the song, also where the
+    # artist is not taken from the file (a name someone typed, one kept
+    # from an older build, a row only being topped up): the credits stay
+    # as they are and gain the guests they lack.
+    guests = (fields.get("seen") or {}).get("title_guests")
+    if guests and not credits_written:
+        db.flush()
+        add_guest_credits(db, track.id, guests, spellings() if spellings else None)
 
     for name in ("track_number", "disc_number", "year", "album_artist"):
         current = getattr(track, name)
@@ -447,8 +485,14 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
         _store_lyrics(db, track.id, lyrics)
         track.lyrics_checked_at = datetime.utcnow()
 
-    if fields.get("seen"):
-        noted["_seen"] = fields["seen"]
+    seen = dict(fields.get("seen") or {})
+    sung_with = (record.get("_seen") or {}).get("with_guests") if isinstance(record.get("_seen"), dict) else None
+    if sung_with and not credits_written:
+        # Who the title says the song is sung with was seen to after a
+        # scan (`credit_with_guests`), and the credits stand as they were.
+        seen["with_guests"] = sung_with
+    if seen:
+        noted["_seen"] = seen
     else:
         noted.pop("_seen", None)
     track.scan_record = json.dumps(noted, ensure_ascii=False)
@@ -887,6 +931,15 @@ def scan_directory(
         known_artists = KnownNames()
         # The folders on disk, listed as they are asked about.
         folder_tree = FolderTree(EXCLUDED_FOLDER_NAMES)
+        # How the library spells its artists, worked out the first time a
+        # guest is added to a song whose credits are otherwise kept.
+        spellings_asked: list = []
+
+        def library_spellings():
+            if not spellings_asked:
+                spellings_asked.append(artist_spellings(db))
+            return spellings_asked[0]
+
         for track_id, path, size, mtime_ns, number, artist, raw_artist, album_artist, lyrics_checked, version in db.query(
             Track.id,
             Track.file_path,
@@ -1051,7 +1104,7 @@ def scan_directory(
             # --- known files -------------------------------------------------
             for why, track, file_path, stat, metadata, found in work_read:
                 fields = resolve_track_fields(metadata, str(file_path), base_path, context, consensus)
-                renamed = _apply_reading(db, track, stat, metadata, fields, why, lyrics=found)
+                renamed = _apply_reading(db, track, stat, metadata, fields, why, lyrics=found, spellings=library_spellings)
                 if why == "changed":
                     refreshed += 1
                 elif why == "heal":
@@ -1299,6 +1352,11 @@ def scan_directory(
             except Exception:  # noqa: BLE001
                 db.rollback()
                 logger.exception("Could not settle spellings after the scan")
+            try:
+                credit_with_guests(db)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not credit who the titles say songs are sung with")
         if touched_folders:
             try:
                 regrouped = infer_album_artists(db, touched_folders)

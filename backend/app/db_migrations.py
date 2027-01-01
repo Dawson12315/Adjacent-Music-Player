@@ -256,6 +256,54 @@ def turn_playlists_newest_first():
         db.close()
 
 
+def credit_guests_once():
+    """Give the songs already in the library the guests their titles name.
+
+    From 31 Dec 2026 a song whose title credits someone ("Salt (feat. Ada
+    Vale)") keeps that name among its credits; before, the words were taken
+    off the title and the name was shown nowhere. Each row still holds its
+    title tag whole, so the names are put back from there without a file
+    being opened (`library_grouping.credit_title_guests`). Runs once per
+    install, remembered in app_settings.title_guests_credited: every file
+    read after it is credited as it is read. With it, once, what every
+    scan does afterwards: whoever a title says a song is sung "with", where
+    the library has that artist (`credit_with_guests`).
+    """
+    from app.db import SessionLocal
+    from app.models.app_setting import AppSetting
+    from app.services.library_grouping import credit_title_guests, credit_with_guests
+
+    tables = set(inspect(engine).get_table_names())
+    if not {"tracks", "track_artists", "app_settings"} <= tables:
+        return
+    db = SessionLocal()
+    try:
+        settings = db.query(AppSetting).order_by(AppSetting.id.asc()).first()
+        if settings is None:
+            settings = AppSetting()
+            db.add(settings)
+            db.flush()
+        if settings.title_guests_credited:
+            return
+        done = credit_title_guests(db)
+        # And whoever a title says a song is sung "with", where the library
+        # has that artist (every scan does this too).
+        sung_with = credit_with_guests(db)
+        settings.title_guests_credited = True
+        db.commit()
+        if done["songs"] or sung_with["songs"]:
+            logger.info(
+                "Credited %s guests named in the titles of %s songs",
+                done["credits"] + sung_with["credits"],
+                done["songs"] + sung_with["songs"],
+            )
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("Could not credit the guests titles name; will try at the next boot", exc_info=True)
+    finally:
+        db.close()
+
+
 # What Last.fm enrichment left in a database. Adjacent used Last.fm for
 # genres, similar artists, similar tracks and scrobbling until November 2026,
 # when it moved to MusicBrainz and ListenBrainz (services/music_data.py). This

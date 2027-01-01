@@ -916,6 +916,11 @@ _COMMON_RECORD_NAMES = frozenset(
 )
 
 
+# "and" as a sign and as a word, between two names.
+_AND_SIGN = re.compile(r"\s*[&+]\s*")
+_AND_WORD = re.compile(r"\s+and\s+", flags=re.IGNORECASE)
+
+
 class KnownNames:
     """Names the library knows to be artists: what its tagged files call
     theirs. A scan starts it from the database and adds to it as it reads.
@@ -939,6 +944,20 @@ class KnownNames:
 
     def __contains__(self, name) -> bool:
         return _name_key(name) in self._keys
+
+    def has_act(self, name: Optional[str]) -> bool:
+        """Whether the library has an artist of this name, however the
+        "and" in it is written: "Hale & Wren", "Hale and Wren" and "Hale +
+        Wren" are one act's name."""
+        if not name:
+            return False
+        if name in self:
+            return True
+        if _AND_SIGN.search(name):
+            return _AND_SIGN.sub(" and ", name) in self
+        if _AND_WORD.search(name):
+            return _AND_WORD.sub(" & ", name) in self
+        return False
 
     def __len__(self) -> int:
         return len(self._keys)

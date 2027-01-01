@@ -116,7 +116,16 @@ class Track(Base):
     )
 
     playlist_tracks = relationship("PlaylistTrack", back_populates="track")
-    track_artists = relationship("TrackArtist", back_populates="track", cascade="all, delete-orphan")
+    # In the order they are credited, the song's own artist first and its
+    # guests after. Without an order the database chose one (SQLite:
+    # alphabetical; PostgreSQL: wherever the row last landed), and a song
+    # could be shown as "Guest, Artist".
+    track_artists = relationship(
+        "TrackArtist",
+        back_populates="track",
+        cascade="all, delete-orphan",
+        order_by="(TrackArtist.position, TrackArtist.id)",
+    )
     # In the order they were written, which is main genre first: a track
     # edit writes the main genre then its sub-genres, the scanner writes the
     # file's own tag, and the catalogue's follow strongest first. Without an

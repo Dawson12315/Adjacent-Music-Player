@@ -12,6 +12,10 @@ Those builds changed names in ways this one does not:
   one name;
 * they gave every all-lower-case artist capitals.
 
+And builds before 31 Dec 2026 read a guest's credit in a title less well:
+"Song Feat X" kept its credit, and "Song feat. X - Live" lost its "- Live"
+with the guest.
+
 Nothing here is applied to a file that is read today. It is only asked,
 of a row from before scan records were kept, whether the name the row
 shows is what such a build would have made of the file's tag
@@ -159,6 +163,27 @@ _ALBUM_NAMES = {
 
 def _spaced(value) -> str:
     return " ".join(str(value or "").split())
+
+
+# How a guest's credit was taken off a title before 31 Dec 2026.
+_OLDER_FEATURE_PATTERNS = [
+    r"\s*\((?:feat\.?|ft\.?|featuring)\s+[^)]*\)",
+    r"\s*\[(?:feat\.?|ft\.?|featuring)\s+[^\]]*\]",
+    r"\s+(?:feat\.|ft\.|featuring)\s+[^()\[\]]+",
+]
+
+
+def older_credit_reading(tagged: Optional[str]) -> Optional[str]:
+    """The title a build before 31 Dec 2026 made of a title tag."""
+    if not tagged:
+        return tagged
+    cleaned = tagged.strip()
+    for pattern in _OLDER_FEATURE_PATTERNS:
+        cleaned = re.sub(pattern, " ", cleaned, flags=re.IGNORECASE)
+    cleaned = _spaced(cleaned)
+    cleaned = re.sub(r"\s+([\)\]])", r"\1", cleaned)
+    cleaned = re.sub(r"\s*(?:\(\s*\)|\[\s*\])", "", cleaned).strip()
+    return cleaned or _spaced(tagged)
 
 
 def older_title(read: Optional[str]) -> Optional[str]:

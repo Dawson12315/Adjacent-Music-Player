@@ -45,8 +45,9 @@ from app.services.metadata_normalizer import (
     normalize_genre_list,
     normalize_primary_artist,
     normalize_title,
+    title_guests,
 )
-from app.utils.artist_parsing import extract_featured_artists
+from app.utils.artist_parsing import extract_featured_artists, split_guest_names
 
 # What a ripper, a phone or a tagger writes when it does not know.
 _PLACEHOLDER_ARTISTS = {
@@ -193,7 +194,7 @@ def folder_consensus(tagged: Iterable[dict], files_in_folder: int) -> FolderCons
     )
 
 
-def _credits_from_values(values: list[str]) -> list[str]:
+def _credits_from_values(values: list[str], known=None) -> list[str]:
     """The credited acts of a tag with several values. Each value is one
     act, however it is punctuated ("Above & Beyond" next to "Zoë Johnston"),
     so nothing is cut at an ampersand or a comma; a guest written inside a
@@ -202,7 +203,7 @@ def _credits_from_values(values: list[str]) -> list[str]:
     seen: set[str] = set()
     for value in values:
         primary = normalize_artist_name(normalize_artist(value))
-        for name in [primary] + [normalize_artist_name(guest) for guest in extract_featured_artists(value)]:
+        for name in [primary] + [normalize_artist_name(guest) for guest in extract_featured_artists(value, known)]:
             if not name:
                 continue
             key = name.casefold()
@@ -213,16 +214,51 @@ def _credits_from_values(values: list[str]) -> list[str]:
     return names
 
 
-def _one_act(value: str) -> list[str]:
+# The words that join an act to another in an artist's name and are not
+# cut at when the name is read ("&" and "," are; see `split_artist_names`).
+_JOINED_TO_A_GUEST = re.compile(r"\s+(?:duet\s+with|with|and|x|vs\.?|versus|\+)\s+", flags=re.IGNORECASE)
+# The same, without "and": a list of guests is cut at that word with more
+# care than at the others (see `split_guest_names`).
+_JOINED_TO_A_GUEST_BY_NAME = re.compile(r"\s+(?:duet\s+with|with|x|vs\.?|versus|\+)\s+", flags=re.IGNORECASE)
+
+
+def uncredited(credits: Iterable[str], guests: Iterable[str]) -> list[str]:
+    """The guests not yet among a song's credits. One is there already
+    under another spelling of the name, or as one of the acts a credit
+    joins ("Marlow Finch & Ada Vale" credits Ada Vale)."""
+    have: set[str] = set()
+    for name in credits:
+        have.add(_key(name))
+        have |= partners_of(name)
+    missing: list[str] = []
+    for guest in guests:
+        key = _key(guest)
+        if not key or key in have:
+            continue
+        have.add(key)
+        missing.append(guest)
+    return missing
+
+
+def _library_has(context: Optional[FolderContext]):
+    """Whether the library has an artist of a name, as a question to ask;
+    None when there is no library to ask."""
+    known = context.known if context else None
+    if known is None:
+        return None
+    return known.has_act
+
+
+def _one_act(value: str, known=None) -> list[str]:
     """The credits of a name known to be one act's (it has a folder of its
     own). Read as any artist's name is ("Beatles, The" is The Beatles), but
     where that reading would make several acts of it ("Hale & Wren"), the
     name is kept as it is written."""
-    listed = normalize_artist_list(value)
-    guests = extract_featured_artists(value)
+    listed = normalize_artist_list(value, known)
+    guests = extract_featured_artists(value, known)
     if len(listed) - len(guests) <= 1:
         return listed
-    return _credits_from_values([value])
+    return _credits_from_values([value], known)
 
 
 # What a converter leaves where it could not read a character.
@@ -416,12 +452,13 @@ def resolve_track_fields(
         and folders.own_folder
         and _key(artist_value) == _key(folders.artist)
     )
+    library_has = _library_has(context)
     if multi_valued:
-        artists = _credits_from_values(multi_valued)
+        artists = _credits_from_values(multi_valued, library_has)
     elif one_act:
-        artists = _one_act(artist_value)
+        artists = _one_act(artist_value, library_has)
     else:
-        artists = normalize_artist_list(artist_value)
+        artists = normalize_artist_list(artist_value, library_has)
     if artists and _lowered(artists[0]) in _VARIOUS_TRACK_ARTISTS:
         artists = [VARIOUS_ARTISTS] + artists[1:]
     artist = artists[0] if artists else None
@@ -438,8 +475,37 @@ def resolve_track_fields(
             and _key(artist_value) == _key(folders.artist)
         ):
             # The name's artist turned out to be the folder the file is in.
-            artists = _one_act(artist_value) or artists
+            artists = _one_act(artist_value, library_has) or artists
             artist = artists[0] if artists else artist
+
+    # --- a record's artist and their guest ------------------------------
+    # "Marlow Finch with Ada Vale" may be one act's name or two acts. On a
+    # record whose own tag says it is Marlow Finch's, it is two: the song
+    # is theirs, and whoever the name joins to them is a guest on it.
+    # ("Marlow Finch duet with Ada Vale" says as much of itself, whoever
+    # the record is filed under.)
+    if artists and artist_source == "tag" and not multi_valued and not one_act:
+        first = _JOINED_TO_A_GUEST.search(artists[0])
+        own = artists[0][: first.start()].strip() if first else ""
+        theirs = bool(tag_album_artist) and _key(own) == _key(normalize_primary_artist(tag_album_artist))
+        if own and (theirs or first.group(0).strip().casefold().startswith("duet")):
+            # Whoever follows is read as a list of guests is: cut at the
+            # words that join them, and not inside a name the library has.
+            others = [
+                normalize_artist_name(name)
+                for part in _JOINED_TO_A_GUEST_BY_NAME.split(artists[0][first.end() :])
+                for name in split_guest_names(part, _library_has(context))
+            ]
+            own = normalize_artist_name(own)
+            artists = [own] + uncredited([own], [name for name in others if name] + artists[1:])
+            artist = own
+
+    # --- guests --------------------------------------------------------
+    # Whoever the title credits ("Salt (feat. Ada Vale)") is a credit of the
+    # song: the title loses the words and the song keeps the name. Only
+    # beside an artist, so that a guest never stands as the song's artist.
+    guests = title_guests(title_value, _library_has(context)) if artist else []
+    artists = artists + uncredited(artists, guests)
 
     # --- album ---------------------------------------------------------
     suffix_disc = None
@@ -585,6 +651,8 @@ def resolve_track_fields(
             seen["folder_year"] = folders.year
     if folders.disc_number and sources["disc_number"] == "tag" and folders.disc_number != disc_number:
         seen["folder_disc"] = folders.disc_number
+    if guests:
+        seen["title_guests"] = guests
 
     return {
         "seen": seen,

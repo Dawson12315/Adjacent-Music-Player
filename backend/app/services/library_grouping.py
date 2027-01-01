@@ -7,7 +7,10 @@ together. Three passes run after a scan, over the folders it touched:
 * **Spelling.** "the beatles", "THE BEATLES" and "Beatles, The" are one
   artist; "abbey road" and "Abbey Road" one album. A newly read track takes
   the spelling the library already uses (or, on a first import, the one most
-  of its files use). Rows that were already there are never renamed.
+  of its files use). Rows that were already there are never renamed. For
+  an artist the comparison is looser than for an album (`artist_key`), and
+  a leading "The" joins two spellings only where the library shows they
+  are one artist (`artist_keys`).
 
 * **The record's artist.** A compilation whose files carry no album-artist
   tag used to be one album per performer. Where a folder holds one album
@@ -33,6 +36,14 @@ together. Three passes run after a scan, over the folders it touched:
 
 * **Covers.** See `library_covers`.
 
+And two that read no file: **guests.** A song's title may credit someone
+("Salt (feat. Ada Vale)"). A file read today gives that name to the song's
+credits as it is read; `credit_title_guests` does the same, from the title
+tag each row keeps, for the songs read before that was so. And **sung
+with**: "Salt (with Ada Vale)" is a credit only where the library has that
+artist, which no single file can say, so `credit_with_guests` decides it
+from the rows after every scan.
+
 Every pass decides from the folder as it stands, changes only what the
 scanner itself set, and writes what it did into the row's scan record, so
 a later re-read knows the value is the scanner's and not a person's.
@@ -46,13 +57,18 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterable, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models.track import Track
 from app.models.track_artist import TrackArtist
-from app.services.filename_metadata import VARIOUS_ARTISTS, is_disc_folder, is_various_name
+from app.services.filename_metadata import VARIOUS_ARTISTS, KnownNames, is_disc_folder, is_various_name
 from app.services.library_covers import album_has_cover, cover_for_files, store_album_cover
+from app.services.metadata_normalizer import normalize_artist_name, title_guests
+from app.services.older_readers import older_album, older_artists
+from app.services.track_resolution import meaningful_artist, uncredited
 from app.services.track_responses import record_artist
+from app.utils.artist_parsing import split_guest_names
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +93,90 @@ def spelling_key(name: Optional[str]) -> str:
     if len(folded) < 2 or not any(char.isalpha() for char in folded):
         return " ".join(name.casefold().split())
     return folded
+
+
+def _artist_words(name: Optional[str]) -> list[str]:
+    text = re.sub(r"(?<=\S)\s+\+\s+(?=\S)", " and ", name or "")
+    text = re.sub(r"(?<=[^\W\d_])!(?=[^\W\d_])", "i", text)
+    if any(char.isalpha() for char in text):
+        text = text.replace("$", "s")
+    return spelling_key(text).split()
+
+
+def artist_key(name: Optional[str]) -> str:
+    """What two spellings of one artist share. As `spelling_key`, and what
+    is true of an artist's name and not of an album's: the spaces and the
+    dots come and go ("Cee-Lo" and "CeeLo", "J.I.V" and "JIV"), "+" is
+    "and", and a "$" or a "!" inside a word stands for the letter it looks
+    like ("Va$e", "V!le").
+
+    Not a leading "The": "Prodigy" and "The Prodigy" are two artists, and
+    only a library can say where such a pair is one (see `artist_keys`).
+    """
+    if not name:
+        return ""
+    return "".join(_artist_words(name)) or spelling_key(name)
+
+
+def _without_the(name: Optional[str]) -> Optional[str]:
+    """The key of a name without the "The" it starts with; None for a
+    name that starts with none."""
+    words = _artist_words(name)
+    if len(words) > 1 and words[0] == "the":
+        return "".join(words[1:])
+    return None
+
+
+def artist_keys(db: Session, names: Iterable[str]):
+    """How this library tells that two spellings are one artist's: a
+    function from a name to the key its spellings share.
+
+    That is `artist_key`; and for a name with a leading "The", the key of
+    the name without it, where the library itself shows the two are one
+    artist: songs of one record carry both, or records under both stand in
+    a folder named for that artist. With nothing of the kind to go on,
+    "The Low Tide" and "Low Tide" stay two artists, as their tags say.
+    """
+    keys = {name: artist_key(name) for name in set(names) if name}
+    present = set(keys.values())
+    pairs: dict[str, str] = {}
+    for name, key in keys.items():
+        less = _without_the(name)
+        if less and less in present:
+            pairs[key] = less
+    same: dict[str, str] = {}
+    if pairs:
+        involved = sorted(name for name, key in keys.items() if key in pairs or key in pairs.values())
+        seen_at: dict[tuple, set[str]] = defaultdict(set)
+        for chunk in _chunks(involved):
+            rows = db.query(Track.artist, Track.album_artist, Track.album, Track.file_path).filter(
+                or_(Track.artist.in_(chunk), Track.album_artist.in_(chunk))
+            ).all()
+            for artist, album_artist, album, file_path in rows:
+                folder = album_folder_of(file_path or "")
+                if not folder:
+                    continue
+                above = Path(folder).parent
+                named_for = _without_the(above.name) or artist_key(above.name)
+                for name in (artist, album_artist):
+                    key = keys.get(name or "")
+                    if not key:
+                        continue
+                    if album:
+                        seen_at[("record", folder, spelling_key(album))].add(key)
+                    seen_at[("artist", str(above), named_for)].add(key)
+        for place, found in seen_at.items():
+            for with_the, less in pairs.items():
+                if with_the in found and less in found and (place[0] == "record" or place[2] == less):
+                    same[with_the] = less
+
+    def key_of(name: Optional[str]) -> str:
+        key = keys.get(name or "")
+        if key is None:
+            key = artist_key(name)
+        return same.get(key, key)
+
+    return key_of
 
 
 def album_folder_of(file_path: str) -> str:
@@ -196,10 +296,12 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
     # this scan use it and how many in all.
     established: dict[str, Counter] = defaultdict(Counter)
     total: dict[str, Counter] = defaultdict(Counter)
-    for track_id, name in db.query(TrackArtist.track_id, TrackArtist.artist_name).all():
+    credited = db.query(TrackArtist.track_id, TrackArtist.artist_name).all()
+    key_of = artist_keys(db, (name for _, name in credited))
+    for track_id, name in credited:
         if not name:
             continue
-        key = spelling_key(name)
+        key = key_of(name)
         total[key][name] += 1
         if track_id not in fresh:
             established[key][name] += 1
@@ -234,14 +336,6 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
         credits = credits_by_track.get(track_id, [])
         present = {credit.artist_name for credit in credits}
         as_read = [credit.artist_name for credit in sorted(credits, key=lambda credit: credit.position or 0)]
-        for credit in credits:
-            better = canonical(spelling_key(credit.artist_name))
-            if not better or better == credit.artist_name or better in present:
-                continue
-            present.discard(credit.artist_name)
-            present.add(better)
-            credit.artist_name = better
-            renamed_artists += 1
         kept = kept_artists.get(track.artist or "")
         if kept and kept != track.artist and _source(_record_of(track), "artist") not in ("edit", "renamed"):
             for credit in credits:
@@ -253,13 +347,38 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
             track.artist = kept
             _keep_name(track, "artist", kept, read, as_read)
             renamed_artists += 1
-        if track.artist:
-            better = canonical(spelling_key(track.artist))
+        # A name someone typed is theirs, and a name this library keeps is
+        # kept, however most of the library spells it.
+        held = _source(_record_of(track), "artist") in ("edit", "renamed")
+        for credit in credits:
+            name = credit.artist_name
+            better = None
+            if name != track.artist:
+                # A guest, too, is shown under the name the library keeps
+                # for them (as their file spells them, or as most files
+                # do), or they would be listed twice.
+                better = kept_artists.get(name or "")
+            if not better and not (name == track.artist and held):
+                better = canonical(key_of(name))
+                if better and name != track.artist:
+                    better = kept_artists.get(better, better)
+            if not better or better == name:
+                continue
+            present.discard(name)
+            renamed_artists += 1
+            if better in present:
+                # Credited twice, under two spellings: once is enough.
+                db.delete(credit)
+                continue
+            present.add(better)
+            credit.artist_name = better
+        if track.artist and not held:
+            better = canonical(key_of(track.artist))
             if better and better != track.artist:
                 track.artist = better
                 _patch_record(track, artist=("spelling", better))
-        if track.album_artist:
-            better = canonical(spelling_key(track.album_artist))
+        if track.album_artist and _source(_record_of(track), "album_artist") not in ("edit", "renamed"):
+            better = canonical(key_of(track.album_artist))
             if better and better != track.album_artist:
                 track.album_artist = better
                 _patch_record(track, album_artist=("spelling", better))
@@ -303,6 +422,238 @@ def adopt_spellings(db: Session, track_ids: Iterable[int]) -> dict:
     return {"artists": renamed_artists, "albums": renamed_albums}
 
 
+# --- guests -------------------------------------------------------------------
+
+
+def artist_spellings(db: Session, arriving: Iterable[str] = ()):
+    """How this library spells an artist, as a question to ask of a name:
+    the name it keeps from an older build in that name's place, or the
+    spelling most of its songs credit, or the name as it was given.
+
+    `arriving` are names about to be credited that the library may not
+    have yet: among several spellings of one of those, the most common
+    wins, so that they do not arrive as two artists.
+    """
+    credited = [name for (name,) in db.query(TrackArtist.artist_name).all() if name]
+    arriving = [name for name in arriving if name]
+    key_of = artist_keys(db, credited + arriving)
+    spellings: dict[str, Counter] = defaultdict(Counter)
+    for name in credited:
+        spellings[key_of(name)][name] += 1
+    fresh: dict[str, Counter] = defaultdict(Counter)
+    for name in arriving:
+        fresh[key_of(name)][name] += 1
+    kept_artists, _ = _kept_names(db)
+
+    def spelled(name: str) -> str:
+        if name in kept_artists:
+            return kept_artists[name]
+        key = key_of(name)
+        known = spellings.get(key) or fresh.get(key)
+        if not known:
+            return name
+        best = max(known, key=lambda spelling: (known[spelling], _spelling_quality(spelling)))
+        return kept_artists.get(best, best)
+
+    return spelled
+
+
+def add_guest_credits(db: Session, track_id: int, guests: Iterable[str], spelled=None) -> int:
+    """Credit a song with the guests its title names, after the credits it
+    has, and return how many were added. A guest the song credits already
+    is not added again, and a song with no artist gains none: a guest is
+    never a song's only name."""
+    credits = (
+        db.query(TrackArtist)
+        .filter(TrackArtist.track_id == track_id)
+        .order_by(TrackArtist.position.asc(), TrackArtist.id.asc())
+        .all()
+    )
+    names = [credit.artist_name for credit in credits if credit.artist_name]
+    if not names:
+        return 0
+    wanted = [spelled(guest) if spelled else guest for guest in guests]
+    position = max((credit.position or 0) for credit in credits) + 1
+    added = 0
+    for name in uncredited(names, wanted):
+        db.add(TrackArtist(track_id=track_id, artist_name=name, position=position + added))
+        added += 1
+    return added
+
+
+def credit_title_guests(db: Session) -> dict:
+    """Give the songs already in the library the guests their titles name.
+
+    A file read today credits whoever its title does (`track_resolution`).
+    A song read before 31 Dec 2026 had the words taken off its title and
+    the name kept nowhere. Its title tag is still on the row, whole, so
+    the name is put back from there: no file is opened.
+
+    Left alone: a song with no artist, and one already seen to (its record
+    says which guests its title names, so that a credit taken off by hand
+    later is not put back). A title someone typed changes nothing here:
+    who plays on a song is what its file says, whatever the song is called.
+    """
+    # The artists the library's tags name, for a guest whose name holds a
+    # separator (see `split_guest_names`): as a scan knows them.
+    library = KnownNames()
+    for artist, raw_artist in db.query(Track.artist, Track.raw_artist).filter(Track.artist.isnot(None)).distinct():
+        if artist and meaningful_artist(raw_artist):
+            library.add(artist)
+
+    known = library.has_act
+
+    candidates = (
+        db.query(Track.id)
+        .filter(
+            Track.raw_title.isnot(None),
+            Track.scan_record.isnot(None),
+            Track.scan_record.notlike('%"title_guests"%'),
+        )
+        .filter(
+            Track.raw_title.ilike("%feat%") | Track.raw_title.ilike("%ft%")
+        )
+        .all()
+    )
+    ids = [track_id for (track_id,) in candidates]
+
+    # Who each title names, before anything is written: how a guest is
+    # spelled is settled over all of them at once.
+    named: dict[int, list[str]] = {}
+    for chunk in _chunks(ids):
+        for track_id, raw_title, text in db.query(Track.id, Track.raw_title, Track.scan_record).filter(Track.id.in_(chunk)):
+            guests = title_guests(raw_title, known)
+            if guests:
+                named[track_id] = guests
+    if not named:
+        return {"songs": 0, "credits": 0}
+    spelled = artist_spellings(db, (guest for guests in named.values() for guest in guests))
+
+    songs = 0
+    added = 0
+    for chunk in _chunks(sorted(named)):
+        for track in db.query(Track).filter(Track.id.in_(chunk)).all():
+            record = _record_of(track)
+            if not record:
+                continue
+            guests = named[track.id]
+            gained = add_guest_credits(db, track.id, guests, spelled)
+            seen = dict(_seen(record))
+            seen["title_guests"] = guests
+            record["_seen"] = seen
+            track.scan_record = json.dumps(record, ensure_ascii=False)
+            if gained:
+                songs += 1
+                added += gained
+        db.flush()
+    db.commit()
+    return {"songs": songs, "credits": added}
+
+
+# "Salt (with Ada Vale)", "Salt [duet with Ada Vale]".
+_SUNG_WITH = re.compile(r"[\(\[]\s*(duet\s+with|with)\s+([^()\[\]]+?)\s*[\)\]]", flags=re.IGNORECASE)
+
+
+def credit_with_guests(db: Session) -> dict:
+    """Credit the songs whose titles say who they are sung with.
+
+    "Salt (with Ada Vale)" is how many libraries name a song's second
+    artist, and "Salt (With You)" is a song's name. Nothing in the words
+    tells the two apart. The library does: the bracket is a credit where
+    it names someone this library credits on another song too (one name
+    of several is enough: "with Ada Vale & Ori Penn"), or where it says
+    "duet with". The title keeps its words either way, as the libraries
+    that write it so show it.
+
+    Decided from the rows and not as a file is read: a song may arrive
+    before the artist it is sung with does, and then gains the credit on
+    the scan that brings them. Each row's record says which names were
+    seen to, so that a credit taken off by hand is not put back.
+    """
+    found: dict[int, list[tuple[bool, str]]] = {}
+    seen_to: dict[int, set[str]] = {}
+    rows = db.query(Track.id, Track.title, Track.scan_record).filter(
+        Track.title.ilike("%with %"), Track.scan_record.isnot(None)
+    ).all()
+    for track_id, title, text in rows:
+        brackets = [
+            (match.group(1).casefold().startswith("duet"), match.group(2)) for match in _SUNG_WITH.finditer(title or "")
+        ]
+        if not brackets:
+            continue
+        try:
+            record = json.loads(text)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        found[track_id] = brackets
+        seen_to[track_id] = {artist_key(name) for name in _seen(record).get("with_guests") or []}
+    if not found:
+        return {"songs": 0, "credits": 0}
+
+    credited = {artist_key(name) for (name,) in db.query(TrackArtist.artist_name).distinct() if name}
+
+    def known(name: str) -> bool:
+        return artist_key(name) in credited
+
+    # A name one title proves an artist is an artist in the next title
+    # too, whichever of the two is looked at first.
+    named: dict[int, list[str]] = defaultdict(list)
+    grew = True
+    while grew:
+        grew = False
+        for track_id, brackets in found.items():
+            for duet, text in brackets:
+                listed = [normalize_artist_name(name) for name in split_guest_names(text, known)]
+                listed = [name for name in listed if name and any(char.isalnum() for char in name)]
+                if not listed or not (duet or any(known(name) for name in listed)):
+                    continue
+                for name in listed:
+                    key = artist_key(name)
+                    if key in seen_to[track_id]:
+                        continue
+                    seen_to[track_id].add(key)
+                    named[track_id].append(name)
+                    if key not in credited:
+                        credited.add(key)
+                        grew = True
+    if not named:
+        return {"songs": 0, "credits": 0}
+
+    spelled = artist_spellings(db, (name for names in named.values() for name in names))
+    songs = 0
+    added = 0
+    for chunk in _chunks(sorted(named)):
+        for track in db.query(Track).filter(Track.id.in_(chunk)).all():
+            record = _record_of(track)
+            if not record:
+                continue
+            gained = add_guest_credits(db, track.id, named[track.id], spelled)
+            seen = dict(_seen(record))
+            seen["with_guests"] = list(seen.get("with_guests") or []) + named[track.id]
+            record["_seen"] = seen
+            track.scan_record = json.dumps(record, ensure_ascii=False)
+            if gained:
+                songs += 1
+                added += gained
+        db.flush()
+    db.commit()
+    return {"songs": songs, "credits": added}
+
+
+def _one_name(field: str, read: str, shown: str) -> bool:
+    """Whether a name a row keeps (`shown`) and the one its file gives
+    (`read`) are one name: two spellings of it, or a pair the older
+    build's list made. What a library keeps is applied to every song read
+    as `read`, so a note that pairs two different names is not followed."""
+    if field == "album":
+        return spelling_key(read) == spelling_key(shown) or older_album(read) == shown
+    if artist_key(read) == artist_key(shown):
+        return True
+    return any(by_list and older == shown for older, by_list in older_artists({read}).items())
+
+
 def _kept_names(db: Session) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
     """What this library shows in place of a name read off a file, from
     the rows that keep a name an older build gave them: artist as read ->
@@ -325,6 +676,8 @@ def _kept_names(db: Session) -> tuple[dict[str, str], dict[tuple[str, str], str]
                 continue
             read = (entry[2].get("was") or [None, None])[1]
             if not read or not shown or read == shown:
+                continue
+            if not _one_name(field, read, shown):
                 continue
             if field != "album":
                 artists[read][shown] += 1

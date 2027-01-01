@@ -6,7 +6,10 @@ import { apiClient } from "./apiClient";
  */
 const encode = (name) => encodeURIComponent(name);
 
-/** Bare string array, sourced from track_artists so it includes featured artists. */
+/**
+ * Bare string array: the artists with a song or a record of their own. Someone who is only
+ * ever a guest on other people's songs is left out (the server lists them with `guests=true`).
+ */
 export function listArtists(options) {
   return apiClient.get("/api/artists", options);
 }

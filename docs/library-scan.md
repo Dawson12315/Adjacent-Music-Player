@@ -49,12 +49,13 @@ does not separate two names, as a comma between two artists does.
 **A name is shown as the file gives it.** Adjacent carries no list of
 artists or albums to show under another name. What it changes is the same
 for every library: a guest's credit moves from the title to the song's
-credits (`Song (feat. Someone)`), ` - Single` and ` - EP` come off the end
-of an album's name, a disc written into an album's name becomes the disc
-number, and where one artist is spelled several ways in a library the files
-agree on one ([Albums](#albums)). A title keeps everything else, its
-`(Instrumental)`, `(A Capella)` and `(Live Version)` included: those are
-what tell two songs of a record apart.
+credits (`Song (feat. Someone)`, see [Who is on a song](#who-is-on-a-song)),
+` - Single` and ` - EP` come off the end of an album's name, a disc written
+into an album's name becomes the disc number, and where one artist is
+spelled several ways in a library the files agree on one
+([Albums](#albums)). A title keeps everything else, its `(Instrumental)`,
+`(A Capella)` and `(Live Version)` included: those are what tell two songs
+of a record apart.
 
 **A track number that names a side.** Vinyl and tape are often tagged by
 side: `A1`, `A2`, `B1`. That is the first song of side B, not the record's
@@ -307,6 +308,68 @@ records, or when the record is filed under a label's number.
 `Artist/Album - Live` stays Artist's. `Finch, Marlow` is read as "Marlow
 Finch" where the folders beside it are written for sorting too.
 
+## Who is on a song
+
+A song has one artist, whose song it is, and may credit others after them.
+Both are shown under the title ("Marlow Finch, Ada Vale"), and the song is
+listed on each one's page.
+
+- **Several names in the artist tag** (`Marlow Finch; Ada Vale`, `Marlow
+  Finch & Ada Vale`, `Marlow Finch feat. Ada Vale`) are the artist and the
+  others, in the order the tag gives them. An act whose own name holds an
+  "&" or a comma is one name there too, where it is one Adjacent knows
+  (see [What it cannot do yet](#what-it-cannot-do-yet)) or has the shape
+  of one: `Hale & Wren, Ada Vale` is Hale & Wren's song with Ada Vale on
+  it, not a song by Hale.
+- **A guest named in the title.** `Salt (feat. Ada Vale)`, `Salt [ft. Ada
+  Vale]`, `Salt featuring Ada Vale`, `Salt Feat Ada Vale - Live`: the words
+  come off the title and Ada Vale is credited after the song's artist. A
+  list is cut into its names (`feat. Ada Vale, Ori Penn & Tam Ross`), and a
+  name that holds a comma or an "and" of its own stays one name where its
+  shape says so (a leader and "his" band, "Jr.") or where your library has
+  an artist of that name, however the credit writes the "and" (`Hale &
+  Wren`, `Hale and Wren`). A single letter after "and" belongs to the name
+  before it (`Tides and I`) unless your library has an artist called by
+  that letter. A guest named in the artist tag is read the same way. A
+  guest is never a song's only name: a file with no artist gains none from
+  its title. `6 ft. Under` and `Best Feat of Strength` are titles, and
+  stay whole.
+- **Sung with.** `Salt (with Ada Vale)` is how many libraries name a second
+  artist, and `Salt (With You)` is a song's name; nothing in the words tells
+  them apart. Your library does: the bracket is a credit where it names
+  someone the library credits on another song too (one name of several is
+  enough), or where it says `duet with`. The title keeps its words either
+  way. A song that arrives before the artist it is sung with gains the
+  credit on the scan that brings them.
+- **An artist joined to another on their own record.** `Marlow Finch with
+  Ada Vale`, `Marlow Finch and Ada Vale`, `Marlow Finch x Ada Vale`, `Marlow
+  Finch vs. Ada Vale` may be one act's name or two acts. On a record whose
+  album-artist tag says it is Marlow Finch's, it is two: the song is
+  Marlow Finch's and Ada Vale is a guest on it. Anywhere else the name is
+  left as it is written, because `Gorse and the Whinchats` is a band.
+  `Marlow Finch duet with Ada Vale` is two wherever it stands.
+- **The same artist once.** A guest the artist tag already names is not
+  added again from the title, and a song whose tag names one artist in two
+  spellings credits them once.
+- **Spelled as the library spells them.** A guest takes the spelling most
+  of the library's songs use for that artist ([Spelling](#albums)), so they
+  are listed once.
+
+**The Artists list** shows the artists who have a song of their own: a name
+that is some song's artist, or the artist of the record a song is on.
+Someone who is only ever a guest on other people's songs is credited under
+each of those songs, and their name there opens a page of them, but they
+are not a line in the list: a library of 50,000 songs names some 2,500
+guests, most of them once. (For a client that wants everyone, the list
+endpoints take `guests=true`.)
+
+**Songs already in your library.** Versions before 31 December 2026 took
+the guest's name off the title and kept it nowhere. The first start after
+the update puts those names back as credits. It reads them from the title
+tags Adjacent already holds, so no file is opened and it takes a second or
+two; it runs once. A credit you take off a song by hand afterwards is not
+put back.
+
 ## Albums
 
 - **One album, one entry.** An album is filed under its album artist. Where
@@ -351,7 +414,16 @@ Finch" where the folders beside it are written for sorting too.
   series and the volume ("Series Volume 4").
 - **Spelling.** A new file whose artist or album differs from what the
   library already has only in capitals, accents or punctuation ("JAY-Z",
-  "Jay Z", "Beyonce") takes the spelling already there.
+  "Jay Z", "Beyonce") takes the spelling already there. For an artist, the
+  spaces and dots inside the name count for nothing either (`Cee-Lo` and
+  `CeeLo`, `J.I.V` and `JIV`), `+` is "and", and a `$` or a `!` inside a
+  word is the letter it stands for (`Va$e`, `V!le`): among several such
+  spellings, the one most of the library's songs use is shown. A name you
+  typed in Adjacent is never respelled.
+- **A leading "The"** is different: "Prodigy" and "The Prodigy" are two
+  artists. `The Low Tide` and `Low Tide` are taken for one only where your
+  library shows it: songs of one record carry both, or records under both
+  stand in a folder named for that artist.
 - **Covers.** A picture inside the files, or `cover`, `folder`, `front` or
   `album` (.jpg or .png) beside them. A cover you set in Adjacent is never
   replaced.
@@ -441,14 +513,26 @@ and Adjacent does not undo them behind your back:
 
 - They stay as they are, through **Read every file again** too, and files
   of the same artist that arrive later join them, so no artist is listed
-  twice. A kept name holds for the artist's own songs and for the records
-  filed under them. Where they are a guest on someone else's song, the
-  guest credit is the file's.
+  twice. A kept name holds for the artist's own songs, for the records
+  filed under them, and where they are a guest on someone else's song. It
+  holds for that artist only: a file that comes to be read as somebody
+  else's never carries a kept name over to them.
 - **Settings → Automation → Names kept from an older version** lists each
   one with the name the files give and the number of songs, and puts back
   the ones you choose, or all of them, the later arrivals with them. The
   card is only there when the library has such names. A name put back is
   the file's from then on.
+
+What the 31 December 2026 update brings, and when. At the first start:
+the guests named in titles and the artists songs are sung "with"
+([Who is on a song](#who-is-on-a-song)), and an Artists list without the
+names that are only ever guests. With **Read every file again**: one
+spelling for an artist listed under two (`Va$e` and `Vase`), an artist
+joined to a guest on their own record read as the two they are, an act
+named beside another in the artist tag kept whole (`Hale & Wren, Ada
+Vale`), and a title whose credit is written without its dot (`Salt Feat
+Ada Vale`) losing those words. A re-read never has to be run for the first
+group, and changes nothing in it.
 
 Two other things those versions did are simply put right by **Read every
 file again**, because nobody chose them: `(Instrumental)`, `(A Capella)` and
@@ -508,7 +592,7 @@ title, artist, album, album artist, track, disc and year.
 | Random layouts it was never shown | 1,492 | 87.6% (92.0% of the songs the files settle) |
 | The 120 commonest naming habits (programs, shops, rippers), written by someone who had not seen the scanner | 1,196 | 77.6% at first sight, 97.8% after the rules that run taught |
 | 60 less common ones, written the same way | 638 | 52.8% at first sight, 91.1% after |
-| 60 rarer still (recorders, splitters, placeholder names, damaged names) | 604 | 35.8% at first sight, 82.6% after |
+| 60 rarer still (recorders, splitters, placeholder names, damaged names) | 604 | 35.8% at first sight, 83.1% after |
 | 30 everyday libraries, written without sight of any set above | 314 | 86.6% at first sight, 93.3% after |
 | 30 rare habits that none of the sets above has | 316 | 57.9% at first sight, 90.8% after |
 | 30 more everyday libraries, written the same way | 313 | 92.0% at first sight, 95.2% after |
@@ -552,6 +636,50 @@ discs ripped without names, the MusicBrainz switch above.
 
 ## What it cannot do yet
 
+- **`Salt (with Ada Vale)` when Ada Vale is nowhere else in the library**
+  stays a title and no credit: nothing tells it from `Salt (With You)`.
+  The credit appears on the scan after a song of hers arrives. The other
+  way round is possible too, and rare: `Letters (With Love)` credits an
+  artist called Love if the library has one. Take the credit off the song
+  in Adjacent and it stays off.
+- **A collaboration credited to both on a record of its own** (`Marlow
+  Finch with Ada Vale`, album artist the same) is listed as one name, as
+  the tags give it: nothing in them says whether it is a band or two
+  people.
+- **An act whose name joins two names with `&`** (`Hale & Wren`, `Hollis
+  Vane & the Night Herons`) is read as two names, because most tags that
+  look like that are two artists on one song. It is kept whole only when
+  it is one of about 150 well-known acts Adjacent knows by name, or says
+  `& His`, `& Her`, `& Their`. The songs stay together under the first
+  name, with the second credited. Joined by the word "and", the name is
+  kept whole. This list of acts is the one place the scanner goes by names
+  it was given and not by what your files and library show.
+- **A title with the word `Feat` or `Ft` in it** (`Back To Ft Worth`, `A
+  Feat Worth Singing`) is read as a credit: the title ends before the word
+  and what follows is taken for a guest. "Feat of" and a length (`6 ft
+  under`) are known for what they are, and nothing more is. Type the
+  title in Adjacent: a title you typed is kept.
+- **A credit in another language** (`Salt (con Ada Vale)`, `Ada Vale y Ori
+  Penn`) is not read as one: the words that mark a guest are the English
+  ones and the abbreviations tags use everywhere (`feat.`, `ft.`).
+- **A guest with an "and" in its name, on a first import.** Whether such a
+  name is one act is asked of the library, and on a first import the
+  library is what has been read so far: a song read before that act's own
+  songs credits its two halves. *Read every file again* settles it.
+- **An artist who is only ever named second.** Two artists who share a
+  single (`Marlow Finch & Ada Vale`), when Ada Vale has no song or record
+  of her own in the library: the song is Marlow Finch's, she is credited
+  on it, and she is not in the Artists list.
+- **Two artists whose names differ only in dots, spaces or a `$`**
+  (`M.O.T.H.` and `Moth`) are taken for one, and shown under the spelling
+  more of the library's songs use. Type the name you want on the songs of
+  one of them in Adjacent: a name you typed is never respelled. `$` for S
+  and `!` for i are the two signs read as the letters they stand for; a
+  name written with another (`M@x`) is not joined to its plain spelling.
+- **A credit with words after it and no bracket** (`Salt feat. Ada Vale
+  Radio Edit`): the guest is taken to be everything after "feat.", and
+  comes out as "Ada Vale Radio Edit". A bracket or a spaced dash ends the
+  name.
 - **A WMA with copy protection** (bought from an old music store) cannot be
   converted, so it is listed and does not play.
 - **A file that says nothing at all** (`Track 01.mp3` in a folder called
