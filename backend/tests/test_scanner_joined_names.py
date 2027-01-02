@@ -349,14 +349,14 @@ def test_a_files_own_list_says_how_its_artist_field_is_cut(tmp_path, monkeypatch
 # --- Who a single is by ----------------------------------------------------------
 
 
-def test_a_single_is_both_artists_where_its_own_tags_say_so(tmp_path, monkeypatch, db_session_factory):
+def test_a_single_is_theirs_whom_its_artist_field_bills(tmp_path, monkeypatch, db_session_factory):
     library = tmp_path / "library"
     _put(library / "Nolwenn Kessell" / "Foreset (2010)" / "01 - Topset.flac", T(title="Topset", artist="Nolwenn Kessell", albumartist="Nolwenn Kessell", album="Foreset", track=1))
     # The single's own album artist names both.
     _put(library / "Nolwenn Kessell" / "Bottomset (2014)" / "01 - Bottomset.flac", T(title="Bottomset", artist="Nolwenn Kessell & Ondine Lobb", albumartist="Nolwenn Kessell & Ondine Lobb", album="Bottomset", track=1))
-    # It names her alone: the other is a guest on her single, however the
-    # artist field is punctuated.
-    _put(library / "Nolwenn Kessell" / "Prodelta (2016)" / "01 - Prodelta.flac", T(title="Prodelta", artist="Nolwenn Kessell & Petroc Magor", albumartist="Nolwenn Kessell", album="Prodelta", track=1))
+    # It names her alone, which says where the single is shelved and not
+    # who made it: the artist field does.
+    _put(library / "Nolwenn Kessell" / "Prodelta (2016)" / "01 - Prodelta.flac", T(title="Prodelta", artist="Nolwenn Kessell & Petroc Magor", albumartist="Nolwenn Kessell", album="Prodelta", raw={"TRACKNUMBER": "1/1"}))
     # No album artist, or no record at all: the artist field is all there is.
     _put(library / "Nolwenn Kessell" / "Distributary (2018)" / "01 - Distributary.flac", T(title="Distributary", artist="Nolwenn Kessell & Queenie Nankervis", album="Distributary", track=1))
     _put(library / "Loose Ends" / "Avulsion.flac", T(title="Avulsion", artist="Nolwenn Kessell, Ruan Opie"))
@@ -364,16 +364,104 @@ def test_a_single_is_both_artists_where_its_own_tags_say_so(tmp_path, monkeypatc
 
     billing = _billing(db_session_factory, library)
     assert billing["Bottomset"] == {"Nolwenn Kessell": 2, "Ondine Lobb": 2}
-    assert billing["Prodelta"] == {"Nolwenn Kessell": 2, "Petroc Magor": 1}
+    assert billing["Prodelta"] == {"Nolwenn Kessell": 2, "Petroc Magor": 2}
     assert billing["Distributary"] == {"Nolwenn Kessell": 2, "Queenie Nankervis": 2}
     assert billing["Avulsion"] == {"Nolwenn Kessell": 2, "Ruan Opie": 2}
     listed = _listed(db_session_factory)
-    assert {"Nolwenn Kessell", "Ondine Lobb", "Queenie Nankervis", "Ruan Opie"} <= listed
-    assert "Petroc Magor" not in listed
+    assert {"Nolwenn Kessell", "Ondine Lobb", "Petroc Magor", "Queenie Nankervis", "Ruan Opie"} <= listed
 
     again = _billing(db_session_factory, library)
     _scan(library, monkeypatch, reread=True)
     assert _billing(db_session_factory, library) == again
+
+
+def test_a_title_has_the_last_word_on_a_guest(tmp_path, monkeypatch, db_session_factory):
+    library = tmp_path / "library"
+    own = library / "Senara Tregear" / "Levee (2012)"
+    _put(own / "01 - Crevasse.flac", T(title="Crevasse", artist="Senara Tregear", albumartist="Senara Tregear", album="Levee", track=1))
+    # As the files of some shops come: every name in the artist field, a
+    # comma between them, and the guest named as one in the title.
+    single = library / "Senara Tregear" / "Backwater (2019)"
+    _put(single / "01 - Backwater.flac", T(title="Backwater (feat. Tamsyn Uglow)", artist="Senara Tregear, Tamsyn Uglow", albumartist="Senara Tregear", album="Backwater", track=1))
+    # The same on most of a record: still a guest on each song of it.
+    record = library / "Senara Tregear" / "Meander (2021)"
+    for number in (1, 2, 3):
+        title = f"Bend {number} (feat. Wenna Vosper)" if number < 3 else "Bend 3"
+        artist = "Senara Tregear; Wenna Vosper" if number < 3 else "Senara Tregear"
+        _put(record / f"{number:02d} - Bend {number}.flac", T(title=title, artist=artist, albumartist="Senara Tregear", album="Meander", track=number))
+    # And someone the title does not name is billed as the field bills them.
+    _put(library / "Senara Tregear" / "Thalweg (2022)" / "01 - Thalweg.flac", T(title="Thalweg (feat. Tamsyn Uglow)", artist="Senara Tregear, Ysella Hocking, Tamsyn Uglow", album="Thalweg", track=1))
+    _scan(library, monkeypatch)
+
+    billing = _billing(db_session_factory, library)
+    assert billing["Backwater"] == {"Senara Tregear": 2, "Tamsyn Uglow": 0}
+    assert billing["Bend 1"] == {"Senara Tregear": 2, "Wenna Vosper": 0}
+    assert billing["Thalweg"] == {"Senara Tregear": 2, "Ysella Hocking": 2, "Tamsyn Uglow": 0}
+    listed = _listed(db_session_factory)
+    assert {"Senara Tregear", "Ysella Hocking"} <= listed
+    assert not {"Tamsyn Uglow", "Wenna Vosper"} & listed
+
+
+def test_one_song_of_a_longer_record_is_no_single(tmp_path, monkeypatch, db_session_factory):
+    library = tmp_path / "library"
+    kept = library / "Kept Songs"
+    # One song kept from a record, by what its own tags count: song
+    # nine, or one of twelve. Nobody says whose record it was.
+    _put(kept / "Jago Pascoe & Kerensa Rowe - Saltings.flac", T(title="Saltings", artist="Jago Pascoe & Kerensa Rowe", album="Marsh Hours", raw={"TRACKNUMBER": "9"}))
+    _put(kept / "Jago Pascoe & Lowenna Teague - Fleet.flac", T(title="Fleet", artist="Jago Pascoe & Lowenna Teague", album="Low Water", raw={"TRACKNUMBER": "1/12"}))
+    # Unless they call the release a single: a song and the versions of it.
+    _put(
+        kept / "Jago Pascoe & Morwenna Uren - Creek.flac",
+        T(title="Creek (Radio Edit)", artist="Jago Pascoe & Morwenna Uren", album="Creek", raw={"TRACKNUMBER": "2/3", "RELEASETYPE": "single"}),
+    )
+    # A song whose tags name no album is on no record that it knows of,
+    # whatever number stands in front of it in somebody's folder.
+    _put(kept / "07 - Jago Pascoe & Oriel Wearne - Leat.flac", T(title="Leat", artist="Jago Pascoe & Oriel Wearne", raw={"TRACKNUMBER": "7"}))
+    # And unless the record's own album artist names them.
+    _put(
+        kept / "Jago Pascoe & Nessa Varcoe - Pill.flac",
+        T(title="Pill", artist="Jago Pascoe & Nessa Varcoe", albumartist="Jago Pascoe & Nessa Varcoe", album="Two on the Pill", raw={"TRACKNUMBER": "5/10"}),
+    )
+    _scan(library, monkeypatch)
+
+    billing = _billing(db_session_factory, library)
+    assert billing["Saltings"] == {"Jago Pascoe": 2, "Kerensa Rowe": 1}
+    assert billing["Fleet"] == {"Jago Pascoe": 2, "Lowenna Teague": 1}
+    assert billing["Creek (Radio Edit)"] == {"Jago Pascoe": 2, "Morwenna Uren": 2}
+    assert billing["Pill"] == {"Jago Pascoe": 2, "Nessa Varcoe": 2}
+    assert billing["Leat"] == {"Jago Pascoe": 2, "Oriel Wearne": 2}
+    listed = _listed(db_session_factory)
+    assert {"Jago Pascoe", "Morwenna Uren", "Nessa Varcoe", "Oriel Wearne"} <= listed
+    assert not {"Kerensa Rowe", "Lowenna Teague"} & listed
+
+
+def test_the_first_start_bills_the_songs_already_there_as_a_scan_would(tmp_path, monkeypatch, db_session_factory):
+    from app.db_migrations import settle_credits_once
+    from app.models.app_setting import AppSetting
+    from app.models.track_artist import TrackArtist
+
+    library = tmp_path / "library"
+    path = _put(library / "Derwa Trewhella" / "Shoal (2019)" / "01 - Shoal.flac")
+    # As the build before left it: the second name billed beside the first,
+    # as the artist field writes them, though the title calls them a guest.
+    track_id = _old_row(
+        db_session_factory, path, "Shoal Water", "Derwa Trewhella", album="Shoal", track_number=1,
+        raw=("Shoal Water (feat. Elestren Fry)", "Derwa Trewhella, Elestren Fry", "Shoal"), album_artist="Derwa Trewhella",
+    )
+    db = db_session_factory()
+    try:
+        db.query(TrackArtist).filter(TrackArtist.track_id == track_id).update({TrackArtist.billing: 2})
+        db.add(TrackArtist(track_id=track_id, artist_name="Elestren Fry", position=1, billing=1))
+        settings = db.query(AppSetting).order_by(AppSetting.id.asc()).first()
+        if settings is not None:
+            settings.credits_settled = None
+        db.commit()
+    finally:
+        db.close()
+    path.unlink()
+
+    settle_credits_once()
+    assert _billing(db_session_factory, library)["Shoal Water"] == {"Derwa Trewhella": 2, "Elestren Fry": 0}
 
 
 # --- A disc number an older build read off a file's name -------------------------

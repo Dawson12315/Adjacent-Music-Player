@@ -381,3 +381,60 @@ def test_a_shorter_edition_is_a_record_and_a_second_copy_is_not(tmp_path, monkey
     assert albums["Tidal Datum - EP"] == [(1, 1), (1, 2), (1, 3)]
     assert sorted(albums) == ["Chart Datum", "Tidal Datum", "Tidal Datum - EP"]
     assert len(albums["Chart Datum"]) == 10
+
+
+def test_a_shorter_edition_tagged_as_the_longer_is_told_by_its_files(tmp_path, monkeypatch, db_session_factory):
+    library = tmp_path / "library"
+    titles = ["Ebb Channel", "Flood Mark", "Slack Tide", "Overfall", "Eddy Line", "Tide Rip", "Back Eddy", "Standing Wave"]
+
+    def record(artist: str, album: str, folder: str, numbers, note: str | None = None, total: int | None = None):
+        """Some songs of one record: tagged alike in every folder, but for
+        a note that says nothing of the release (so that the files are
+        other files) and, where one is given, a count of its songs."""
+        for number in numbers:
+            raw = {"TRACKNUMBER": f"{number}/{total}" if total else str(number)}
+            if note:
+                raw["ENCODEDBY"] = note
+            _put(library / artist / folder / f"{number:02d} - {titles[number - 1]}.flac", T(title=titles[number - 1], artist=artist, album=album, date="2014", raw=raw))
+
+    # The record from its first song to where a shorter edition ends, in
+    # files of its own: that edition, though no tag says so.
+    record("Perran Sowden", "Equinox Range", "Equinox Range (2014)", range(1, 9))
+    record("Perran Sowden", "Equinox Range", "Equinox Range (2015)", range(1, 6), note="bought again from another shop")
+    # The very files over again: a second copy of some of them.
+    record("Rosen Tyack", "Quarter Range", "Quarter Range (2014)", range(1, 9))
+    record("Rosen Tyack", "Quarter Range", "Quarter Range (2015)", range(1, 6))
+    # Other files, but songs out of the middle of it: no edition starts there.
+    record("Sulien Vage", "Mean Range", "Mean Range (2014)", range(1, 9))
+    record("Sulien Vage", "Mean Range", "Mean Range (2015)", range(3, 6), note="bought again from another shop")
+    # Other files from the first song on, whose own tags count eight songs:
+    # some of the record, by their own word.
+    record("Talan Wicks", "Ordinary Range", "Ordinary Range (2014)", range(1, 9), total=8)
+    record("Talan Wicks", "Ordinary Range", "Ordinary Range (2015)", range(1, 6), note="bought again from another shop", total=8)
+    # One song is one song.
+    record("Ursell Yelland", "Diurnal Range", "Diurnal Range (2014)", range(1, 9))
+    record("Ursell Yelland", "Diurnal Range", "Diurnal Range (2015)", range(1, 2), note="bought again from another shop")
+    # And in the record's own folder, a second file for a song is that:
+    # the first songs over again for a player that wants another format.
+    record("Veryan Zennor", "Great Range", "Great Range (2014)", range(1, 9))
+    for number in (1, 2, 3):
+        _put(
+            library / "Veryan Zennor" / "Great Range (2014)" / f"{number:02d} - {titles[number - 1]} (portable).mp3",
+            T(title=titles[number - 1], artist="Veryan Zennor", album="Great Range", track=number, date="2014"),
+        )
+
+    _scan(library, monkeypatch)
+    albums = _albums(_rows(db_session_factory, library))
+    assert albums["Equinox Range"] == [(1, number) for number in range(1, 9)]
+    assert albums["Equinox Range - EP"] == [(1, number) for number in range(1, 6)]
+    assert len(albums["Quarter Range"]) == 13
+    assert len(albums["Mean Range"]) == 11
+    assert len(albums["Ordinary Range"]) == 13
+    assert len(albums["Diurnal Range"]) == 9
+    assert len(albums["Great Range"]) == 11
+    assert sorted(albums) == ["Diurnal Range", "Equinox Range", "Equinox Range - EP", "Great Range", "Mean Range", "Ordinary Range", "Quarter Range"]
+
+    # Read again, it is the same.
+    _scan(library, monkeypatch, reread=True)
+    assert _albums(_rows(db_session_factory, library)) == albums
+

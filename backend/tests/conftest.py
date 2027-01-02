@@ -58,6 +58,23 @@ def fresh_schema():
     yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def folder_order():
+    """Walk every library by name ("forward") or by name backwards
+    ("backwards") where SCAN_WALK_ORDER says so, and in the disk's own
+    order where it says nothing. See folder_order.py."""
+    order = os.environ.get("SCAN_WALK_ORDER", "").strip().lower()
+    if order not in ("forward", "backwards"):
+        yield
+        return
+    from folder_order import list_folders_by_name
+
+    patch = pytest.MonkeyPatch()
+    list_folders_by_name(patch, backwards=order == "backwards")
+    yield
+    patch.undo()
+
+
 @pytest.fixture(scope="session")
 def client(fresh_schema):
     from app.main import app

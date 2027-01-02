@@ -39,14 +39,20 @@ jobs:
 
     # The suite runs once per engine: the SQLite default and a real Postgres.
     # Dialect drift between the two fails here before it can ship.
+    #
+    # And once in each order a disk may list a library's folders in (by
+    # name, and by name backwards): what the scanner reads must not rest on
+    # which folder it met first. See backend/tests/folder_order.py.
     strategy:
       fail-fast: false
       matrix:
         include:
           - database: sqlite
             database_url: ""
+            walk_order: forward
           - database: postgres
             database_url: postgresql+psycopg://adjacent:adjacent@localhost:55432/adjacent
+            walk_order: backwards
 
     services:
       postgres:
@@ -82,4 +88,5 @@ jobs:
       - name: Run suite (${{ matrix.database }})
         env:
           DATABASE_URL: ${{ matrix.database_url }}
+          SCAN_WALK_ORDER: ${{ matrix.walk_order }}
         run: python -m pytest tests/ -q

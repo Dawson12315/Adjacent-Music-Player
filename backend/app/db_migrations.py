@@ -274,6 +274,7 @@ def settle_credits_once():
     """
     from app.db import SessionLocal
     from app.models.app_setting import AppSetting
+    from app.models.track_artist import TrackArtist
     from app.services.library_grouping import (
         adopt_spellings,
         credit_with_guests,
@@ -300,7 +301,11 @@ def settle_credits_once():
         # Who titles say songs are sung with, in the languages added with
         # this: the same pass every scan runs.
         sung_with = credit_with_guests(db)
-        billed = settle_billing(db)
+        # Every song that credits more than one name is billed afresh,
+        # whatever an older build settled: what a title says of a guest
+        # is heard from this build on, as it is on every song a scan reads.
+        several = [track_id for (track_id,) in db.query(TrackArtist.track_id).filter(TrackArtist.position > 0).distinct()]
+        billed = settle_billing(db, several)
         settings.credits_settled = True
         db.commit()
         if names["joined"] or names["parted"] or sung_with["credits"] or billed:

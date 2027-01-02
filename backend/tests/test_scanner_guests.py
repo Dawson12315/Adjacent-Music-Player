@@ -18,6 +18,9 @@ that run after a scan look at the whole library.
 import json
 import os
 
+import pytest
+
+from folder_order import list_folders_by_name
 from scanner_corpus import T
 from tests.test_scanner_whole_library import _old_row, _put, _rows, _scan
 
@@ -814,6 +817,69 @@ def test_the_guests_after_a_records_artist_are_read_as_a_guest_list_is(tmp_path,
     for number, (_, credits) in enumerate(joined, start=1):
         row = rows[os.path.join("Orlando Teasel", "Company (2017)", f"{number:02d} - Guest {number}.flac")]
         assert (row["artist"], row["credits"]) == ("Orlando Teasel", credits), number
+
+
+@pytest.mark.parametrize(
+    "backwards, guest_first, act_first",
+    [
+        # (whose record names the act, the act): the record is met before
+        # the act's own folder in the first pair, after it in the second.
+        (False, ("Alder Voss", "Rush and Reedmace"), ("Wilkie Stone", "Fern and Foxglove")),
+        (True, ("Yarrow Kemp", "Birch and Bilberry"), ("Callum Dray", "Thrift and Tansy")),
+    ],
+)
+def test_an_act_named_as_a_guest_is_one_whichever_folder_is_met_first(tmp_path, monkeypatch, db_session_factory, backwards, guest_first, act_first):
+    library = tmp_path / "library"
+    for host, act in (guest_first, act_first):
+        _put(library / act / "Own Record (2009)" / "01 - Own.flac", T(title=f"{act} Song", artist=act, album=f"{act} Record", track=1))
+        album = library / host / "Company Kept (2017)"
+        _put(album / "01 - Field.flac", T(title=f"{host} One", artist=f"{host} with {act}", albumartist=host, album=f"{host} Company", track=1))
+        _put(album / "02 - Title.flac", T(title=f"{host} Two (feat. {act})", artist=host, albumartist=host, album=f"{host} Company", track=2))
+    list_folders_by_name(monkeypatch, backwards)
+    _scan(library, monkeypatch)
+
+    def read() -> dict:
+        rows = _rows(db_session_factory, library)
+        return {path: (row["artist"], row["album_artist"], row["credits"]) for path, row in rows.items()}
+
+    first = read()
+    for host, act in (guest_first, act_first):
+        own = first[os.path.join(act, "Own Record (2009)", "01 - Own.flac")]
+        assert (own[0], own[2]) == (act, [act]), act
+        for name in ("01 - Field.flac", "02 - Title.flac"):
+            assert first[os.path.join(host, "Company Kept (2017)", name)] == (host, host, [host, act]), (host, name)
+
+    # And read again in the other order, nothing moves.
+    list_folders_by_name(monkeypatch, not backwards)
+    _scan(library, monkeypatch, reread=True)
+    assert read() == first
+
+
+def test_an_act_that_arrives_after_the_song_that_names_it_is_still_one(tmp_path, monkeypatch, db_session_factory):
+    library = tmp_path / "library"
+    album = library / "Ewan Marsh" / "Drove Road (2018)"
+    _put(album / "01 - Drove.flac", T(title="Drove", artist="Ewan Marsh with Gorse and Heather", albumartist="Ewan Marsh", album="Drove Road", track=1))
+    _scan(library, monkeypatch)
+    # Nothing says so yet: two guests, as a list of them reads.
+    row = _rows(db_session_factory, library)[os.path.join("Ewan Marsh", "Drove Road (2018)", "01 - Drove.flac")]
+    assert row["credits"] == ["Ewan Marsh", "Gorse", "Heather"]
+
+    # The act's own record is added to the library: one act, on both.
+    _put(library / "Gorse and Heather" / "Heathland (2011)" / "01 - Ling.flac", T(title="Ling", artist="Gorse and Heather", album="Heathland", track=1))
+    _scan(library, monkeypatch)
+    rows = _rows(db_session_factory, library)
+    assert rows[os.path.join("Gorse and Heather", "Heathland (2011)", "01 - Ling.flac")]["credits"] == ["Gorse and Heather"]
+    assert rows[os.path.join("Ewan Marsh", "Drove Road (2018)", "01 - Drove.flac")]["credits"] == ["Ewan Marsh", "Gorse and Heather"]
+
+    # Where one of the two has songs of their own, the name is two people
+    # who played together, on the guest list and on the record alike.
+    _put(library / "Isla Penrose" / "Saltings (2019)" / "01 - Samphire.flac", T(title="Samphire", artist="Isla Penrose with Dock and Plantain", albumartist="Isla Penrose", album="Saltings", track=1))
+    _put(library / "Dock and Plantain" / "Wayside (2012)" / "01 - Mugwort.flac", T(title="Mugwort", artist="Dock and Plantain", album="Wayside", track=1))
+    _put(library / "Plantain" / "Alone (2015)" / "01 - Ribwort.flac", T(title="Ribwort", artist="Plantain", album="Alone", track=1))
+    _scan(library, monkeypatch)
+    rows = _rows(db_session_factory, library)
+    assert rows[os.path.join("Isla Penrose", "Saltings (2019)", "01 - Samphire.flac")]["credits"] == ["Isla Penrose", "Dock", "Plantain"]
+    assert rows[os.path.join("Dock and Plantain", "Wayside (2012)", "01 - Mugwort.flac")]["credits"] == ["Dock", "Plantain"]
 
 
 def test_an_artist_credited_twice_under_two_spellings_is_credited_once(tmp_path, monkeypatch, db_session_factory):

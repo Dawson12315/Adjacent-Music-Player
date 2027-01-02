@@ -153,6 +153,67 @@ def test_the_end_of_a_longer_list_is_not_an_act_without_a_song_of_its_own(tmp_pa
     assert rows["Squill Down"]["credits"] == ["Merryn Angove", "Nessa Curnow", "Perran Oates"]
 
 
+def test_a_pair_the_library_names_on_several_records_is_one_act(tmp_path, monkeypatch, db_session_factory):
+    library = tmp_path / "library"
+    # A duo with no record of its own here, only ever somebody's guests:
+    # named at the end of a list, in a guest list and in a title, on three
+    # people's records, and neither of them anywhere without the other.
+    _put(
+        library / "Arthek Bolitho" / "Marram (2011)" / "01 - Swale.flac",
+        T(title="Swale", artist="Arthek Bolitho, Hedra Trevaskis & Ia Vellanoweth", albumartist="Arthek Bolitho", album="Marram", track=1),
+    )
+    _put(
+        library / "Casworon Dyer" / "Glasswort (2013)" / "03 - Saltpan.flac",
+        T(title="Saltpan", artist="Casworon Dyer feat. Hedra Trevaskis & Ia Vellanoweth", albumartist="Casworon Dyer", album="Glasswort", track=3),
+    )
+    _put(
+        library / "Gerens Ead" / "Sea Blite (2016)" / "02 - Creekhead.flac",
+        T(title="Creekhead (feat. Hedra Trevaskis & Ia Vellanoweth)", artist="Gerens Ead", albumartist="Gerens Ead", album="Sea Blite", track=2),
+    )
+    # And behind a word that joins names, on a song of someone the library
+    # has songs by alone (so that the word joins two artists).
+    _put(library / "Ruan Sara" / "Eelgrass (2014)" / "01 - Wrack.flac", T(title="Wrack Bed", artist="Ruan Sara", album="Eelgrass", track=1))
+    _put(library / "Singles" / "Ruan Sara vs Hedra Trevaskis & Ia Vellanoweth - Tideway.flac", T(title="Tideway", artist="Ruan Sara vs Hedra Trevaskis & Ia Vellanoweth"))
+
+    # Two guests who play all through one record are two guests: one
+    # record says they were in the room, not that they are an act.
+    for number in (1, 2, 3):
+        _put(
+            library / "Kitto Nance" / "Sea Aster (2018)" / f"{number:02d} - Pan {number}.flac",
+            T(title=f"Salt Pan {number}", artist="Kitto Nance feat. Lowena Opie & Morwen Pengelly", albumartist="Kitto Nance", album="Sea Aster", track=number),
+        )
+    # And so are two on one song, in the two places it is kept.
+    for folder, number in (("Sea Rush (2019)", 4), ("Sea Rush - Single (2019)", 1)):
+        _put(
+            library / "Piran Treloar" / folder / f"{number:02d} - Rill.flac",
+            T(title="Rill", artist="Piran Treloar feat. Tegen Udy & Wella Venton", albumartist="Piran Treloar", album=folder.split(" (")[0], track=number),
+        )
+
+    _scan(library, monkeypatch)
+    rows = _by_title(db_session_factory, library)
+    assert rows["Swale"]["credits"] == ["Arthek Bolitho", "Hedra Trevaskis & Ia Vellanoweth"]
+    assert rows["Saltpan"]["credits"] == ["Casworon Dyer", "Hedra Trevaskis & Ia Vellanoweth"]
+    assert rows["Creekhead"]["credits"] == ["Gerens Ead", "Hedra Trevaskis & Ia Vellanoweth"]
+    assert (rows["Tideway"]["artist"], rows["Tideway"]["credits"]) == ("Ruan Sara", ["Ruan Sara", "Hedra Trevaskis & Ia Vellanoweth"])
+    for number in (1, 2, 3):
+        assert rows[f"Salt Pan {number}"]["credits"] == ["Kitto Nance", "Lowena Opie", "Morwen Pengelly"]
+    assert rows["Rill"]["credits"] == ["Piran Treloar", "Tegen Udy", "Wella Venton"]
+
+    # Read again, it is the same; and the day one of them has a song of
+    # their own, they are two people who have played together.
+    _scan(library, monkeypatch, reread=True)
+    assert {title: row["credits"] for title, row in _by_title(db_session_factory, library).items()} == {
+        title: row["credits"] for title, row in rows.items()
+    }
+    _put(library / "Ia Vellanoweth" / "Orache (2021)" / "01 - Strand.flac", T(title="Strand Flat", artist="Ia Vellanoweth", album="Orache", track=1))
+    _scan(library, monkeypatch)
+    rows = _by_title(db_session_factory, library)
+    assert rows["Swale"]["credits"] == ["Arthek Bolitho", "Hedra Trevaskis", "Ia Vellanoweth"]
+    assert rows["Saltpan"]["credits"] == ["Casworon Dyer", "Hedra Trevaskis", "Ia Vellanoweth"]
+    assert rows["Creekhead"]["credits"] == ["Gerens Ead", "Hedra Trevaskis", "Ia Vellanoweth"]
+    assert rows["Tideway"]["credits"] == ["Ruan Sara", "Hedra Trevaskis", "Ia Vellanoweth"]
+
+
 def test_three_names_are_one_act_where_they_keep_together(tmp_path, monkeypatch, db_session_factory):
     library = tmp_path / "library"
     album = library / "Tamsin, Ughtred & Verity" / "Bladderwrack (2016)"
@@ -440,13 +501,17 @@ def test_a_song_added_to_a_record_counts_for_the_others(tmp_path, monkeypatch, d
     assert _billing(db_session_factory, library)["Node"] == {"Zennor Hoskin": 2, "Avis Jewell": 1}
 
 
-def test_one_song_together_on_somebody_elses_single_is_not_theirs(tmp_path, monkeypatch, db_session_factory):
+def test_one_song_of_somebody_elses_record_is_not_theirs(tmp_path, monkeypatch, db_session_factory):
     library = tmp_path / "library"
     _put(library / "Bethan Kneebone" / "Drift (2008)" / "01 - Longshore.flac", T(title="Longshore", artist="Bethan Kneebone", albumartist="Bethan Kneebone", album="Drift", track=1))
-    # Her single, by its own album artist: whoever the artist field puts
-    # beside her is a guest on it. (What a single with no such tag says,
-    # and one whose tag names both: test_scanner_joined_names.)
-    _put(library / "Bethan Kneebone" / "Spit (2013)" / "01 - Spit.flac", T(title="Spit Head", artist="Bethan Kneebone & Cador Lanyon", albumartist="Bethan Kneebone", album="Spit", track=1))
+    # One song kept from a longer record of hers (its own tags count it:
+    # song 4 of 9). Whoever the artist field puts beside her is billed on
+    # one song of her record, as a guest is. (What a single says, and a
+    # record whose album artist names both: test_scanner_joined_names.)
+    _put(
+        library / "Bethan Kneebone" / "Spit (2013)" / "04 - Spit.flac",
+        T(title="Spit Head", artist="Bethan Kneebone & Cador Lanyon", albumartist="Bethan Kneebone", album="Spit", raw={"TRACKNUMBER": "4/9"}),
+    )
     _scan(library, monkeypatch)
     listed = _listed(db_session_factory)
     assert "Bethan Kneebone" in listed and "Cador Lanyon" not in listed
