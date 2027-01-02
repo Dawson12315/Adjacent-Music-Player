@@ -47,7 +47,7 @@ from app.services.metadata_normalizer import (
     normalize_title,
     title_guests,
 )
-from app.utils.artist_parsing import extract_featured_artists, split_guest_names
+from app.utils.artist_parsing import extract_featured_artists, split_artist_names, split_guest_names
 
 # What a ripper, a phone or a tagger writes when it does not know.
 _PLACEHOLDER_ARTISTS = {
@@ -212,6 +212,40 @@ def _credits_from_values(values: list[str], known=None) -> list[str]:
             seen.add(key)
             names.append(name)
     return names
+
+
+def _credits_with_list(value: str, artists: list[str], listed: list[str], known=None) -> list[str]:
+    """The credits of an artist field, read beside the file's own list of
+    who the song is by (`artist_list`: several values, each one act).
+
+    The field is the line a player shows and the list says how it is cut:
+    a value of the list is one act, whatever is in it ("Hale & Wren"), and
+    where every value of the list is written in the field, the list is the
+    field's names ("Marlow Finchfeat.Ada Vale" is two). Whoever the list
+    names and the field does not is a guest, as a title's "feat." is, but
+    only where every name of the field is one of the list's: a list
+    spelled another way ("Ада Вейл" beside "Ada Vale") adds nobody twice.
+    The song's artist is the field's first name either way.
+    """
+    keys = {_key(name): name for name in listed}
+
+    def named(name: str) -> bool:
+        return _key(normalize_artist_name(name)) in keys or bool(known and known(name))
+
+    read: list[str] = []
+    for name in split_artist_names(normalize_artist(value) or "", named) + extract_featured_artists(value, named):
+        name = normalize_artist_name(name)
+        if name and _key(name) not in {_key(have) for have in read}:
+            read.append(name)
+    read = read or list(artists)
+    have = {_key(name) for name in read}
+    if have <= set(keys):
+        return read + [name for key, name in keys.items() if key not in have]
+    field = _key(value)
+    places = {key: field.find(key) for key in keys}
+    if all(key and place >= 0 for key, place in places.items()):
+        return [keys[key] for key in sorted(keys, key=lambda key: places[key])]
+    return read
 
 
 # The words that join an act to another in an artist's name and are not
@@ -459,6 +493,14 @@ def resolve_track_fields(
         artists = _one_act(artist_value, library_has)
     else:
         artists = normalize_artist_list(artist_value, library_has)
+    listed = [
+        name
+        for name in (normalize_artist_name(str(value)) for value in (metadata.get("artist_list") or []) if _text(value))
+        if name
+    ]
+    by_list = len(listed) > 1 and bool(artists) and artist_source == "tag" and not multi_valued and not channel
+    if by_list:
+        artists = _credits_with_list(artist_value, artists, listed, library_has)
     if artists and _lowered(artists[0]) in _VARIOUS_TRACK_ARTISTS:
         artists = [VARIOUS_ARTISTS] + artists[1:]
     artist = artists[0] if artists else None
@@ -484,7 +526,7 @@ def resolve_track_fields(
     # is theirs, and whoever the name joins to them is a guest on it.
     # ("Marlow Finch duet with Ada Vale" says as much of itself, whoever
     # the record is filed under.)
-    if artists and artist_source == "tag" and not multi_valued and not one_act:
+    if artists and artist_source == "tag" and not multi_valued and not one_act and not by_list:
         first = _JOINED_TO_A_GUEST.search(artists[0])
         own = artists[0][: first.start()].strip() if first else ""
         theirs = bool(tag_album_artist) and _key(own) == _key(normalize_primary_artist(tag_album_artist))
@@ -653,6 +695,44 @@ def resolve_track_fields(
         seen["folder_disc"] = folders.disc_number
     if guests:
         seen["title_guests"] = guests
+    total = metadata.get("track_total")
+    if isinstance(total, int) and total > 0 and album:
+        # How many songs the tags say the release has: what tells an
+        # album from its single where both lie in one folder under one
+        # name (`library_grouping.separate_releases`).
+        seen["track_total"] = total
+    release = metadata.get("release")
+    if isinstance(release, dict) and release and album:
+        # What the tags say of the release the file is from, beyond its
+        # name: what tells two releases apart that lie under one name,
+        # and a second copy of a record from another edition of it.
+        seen["release"] = release
+    if (
+        sources.get("album_artist") == "tag"
+        and tag_album_artist
+        and album_artist
+        and album_artist != VARIOUS_ARTISTS
+        and _key(tag_album_artist) != _key(album_artist)
+    ):
+        # The record's artist tag, where it names more than the one the
+        # record is filed under ("Marlow Finch & Ada Vale"): the record
+        # is theirs too (`library_grouping.settle_billing`).
+        seen["album_artist_text"] = tag_album_artist
+    if by_list:
+        # The names with an "&" in them that the file's own list gives as
+        # one act: the library's other songs by them are read the same
+        # (`library_grouping.library_acts`).
+        whole = {_key(name) for name in listed}
+        acts_listed = [name for name in artists if "&" in name and _key(name) in whole]
+        if acts_listed:
+            seen["acts_listed"] = acts_listed
+    if artist_value and "&" in artist_value and artist_value != raw_artist:
+        # The name the artist was read from, where the row's artist tag
+        # is not it (a file's name, a folder, the album-artist tag):
+        # whether an "&" in it joins two artists or is part of one act's
+        # name is settled once the library is seen whole
+        # (`library_grouping.keep_acts_whole`).
+        seen["artist_text"] = artist_value
 
     return {
         "seen": seen,

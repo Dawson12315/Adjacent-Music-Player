@@ -685,7 +685,10 @@ def _write_vorbis(path: Path, tags: dict) -> None:
     if tags.get("compilation"):
         comments.append(("COMPILATION", "1"))
     for name, value in (tags.get("raw") or {}).items():
-        comments.append((name, value))
+        # (A list is the same comment once per value, as taggers write a
+        # field that has several.)
+        for item in value if isinstance(value, (list, tuple)) else [value]:
+            comments.append((name, item))
     pictures = [(3, _cover_mime(tags["cover"]), cover_bytes(tags["cover"]))] if tags.get("cover") else []
     write_vorbis(path, comments, pictures, keep=True)
 

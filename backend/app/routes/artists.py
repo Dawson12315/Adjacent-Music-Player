@@ -70,11 +70,15 @@ def listed_artists(db: Session, *columns, guests: bool = False):
     and page: `columns` are what each row carries beside the name.
 
     A name is listed when some song is its own: it is that song's artist,
-    or the artist of the record the song is on. A name that is only ever a
-    guest on other people's songs ("Salt (feat. Ada Vale)") is credited
-    under each of those songs and opens a page of them from there, and is
-    not a line in the list: a library of 50,000 songs names some 2,500
-    guests, most of them once. `guests` lists them too.
+    the artist of the record the song is on, or billed beside the artist
+    on most of that record ("Marlow Finch & Ada Vale" through an album
+    makes it Ada Vale's too: see `library_grouping.settle_billing`). A
+    name that is only ever a guest on other people's songs ("Salt (feat.
+    Ada Vale)", or second in the artist field of one song on somebody
+    else's record) is credited under each of those songs and opens a page
+    of them from there, and is not a line in the list: a library of 50,000
+    songs names some 2,500 such names, most of them once. `guests` lists
+    them too.
     """
     query = db.query(TrackArtist.artist_name.label("artist_name"), *columns).filter(
         TrackArtist.artist_name.isnot(None)
@@ -83,7 +87,11 @@ def listed_artists(db: Session, *columns, guests: bool = False):
         # Both sides lowered by the same function, as everywhere a name
         # is matched (see `get_mobile_artist_tracks`).
         name = func.lower(TrackArtist.artist_name)
-        own = or_(name == func.lower(Track.artist), name == func.lower(Track.album_artist))
+        own = or_(
+            name == func.lower(Track.artist),
+            name == func.lower(Track.album_artist),
+            TrackArtist.billing == 2,
+        )
         query = query.join(Track, Track.id == TrackArtist.track_id).having(
             func.max(case((own, 1), else_=0)) == 1
         )

@@ -186,6 +186,19 @@ _NAME_SUFFIX = re.compile(
     r"(?<=\S)\s*,\s*((?:jr|sr)\.?|ii|iii|iv)(?=\s*(?:$|[,;/&]|\band\b))", flags=re.IGNORECASE
 )
 _KEPT_COMMA = "\x00"
+# A slash that is a stroke of a letter and not the end of a name: one drawn
+# tight against a backslash or an upright ("Va/\\/e" draws an N, "/\\" an A).
+# Held while a field is cut, and put back in the names that come out.
+_KEPT_SLASH = "\x01"
+_DRAWN_SLASH = re.compile(r"(?<=[\\|])/|/(?=[\\|])")
+
+
+def _hold_slashes(text: str) -> str:
+    return _DRAWN_SLASH.sub(_KEPT_SLASH, text) if "/" in text else text
+
+
+def _as_written(held: str) -> str:
+    return held.replace(_KEPT_COMMA, ", ").replace(_KEPT_SLASH, "/")
 
 
 def _shape(name: str) -> str:
@@ -217,7 +230,14 @@ def is_one_act(name: str) -> bool:
     return bool(_BACKING_BAND.search(name))
 
 
-def split_artist_names(artist_value: Optional[str]) -> List[str]:
+def split_artist_names(artist_value: Optional[str], known=None) -> List[str]:
+    """The acts an artist field names, each as it is written.
+
+    `known` says of a stretch of the field whether it is one act's name
+    ("Hale & Wren"). No file can say that of itself, so a file is read
+    without it; it is asked once the library has been seen whole (see
+    `library_grouping.keep_acts_whole`).
+    """
     if not artist_value:
         return []
 
@@ -235,7 +255,7 @@ def split_artist_names(artist_value: Optional[str]) -> List[str]:
     parts: List[str] = []
     # Split on the separators that never sit inside a name first, then
     # decide about commas and ampersands per piece.
-    for piece in _HARD_SPLIT_PATTERN.split(raw_value):
+    for piece in _HARD_SPLIT_PATTERN.split(_hold_slashes(raw_value)):
         piece = piece.strip()
         if not piece:
             continue
@@ -243,9 +263,9 @@ def split_artist_names(artist_value: Optional[str]) -> List[str]:
             parts.append(piece)
             continue
         if _SPLIT_PATTERN.search(piece):
-            known = protected_spelling(piece)
-            if known:
-                parts.append(known)
+            spelled = protected_spelling(piece)
+            if spelled:
+                parts.append(spelled)
                 continue
             if is_one_act(piece):
                 parts.append(piece)
@@ -257,13 +277,13 @@ def split_artist_names(artist_value: Optional[str]) -> List[str]:
             continue
         # What is left is a list. A name inside it that is one act is one
         # act there too: "Hale & Wren, Ada Vale" is two names, not three.
-        parts.extend(_names_between(piece, _SPLIT_PATTERN))
+        parts.extend(_names_between(piece, _SPLIT_PATTERN, known))
 
     cleaned: List[str] = []
     seen: set[str] = set()
 
     for part in parts:
-        name = part.strip()
+        name = part.replace(_KEPT_SLASH, "/").strip()
         if not name:
             continue
 
@@ -275,6 +295,57 @@ def split_artist_names(artist_value: Optional[str]) -> List[str]:
         cleaned.append(name)
 
     return cleaned
+
+
+def joined_names(artist_value: Optional[str]) -> List[tuple[str, List[str], bool, bool]]:
+    """The stretches of an artist field that may be one act's name and are
+    read as several: names the field joins with "&" ("Hale & Wren"), and
+    with commas before it ("Hale, Wren & Finch"). Each as (the stretch as
+    written, the names it is read as, whether it stands by itself between
+    the field's harder separators, whether it is the whole field).
+
+    Whether such a stretch is one act is not in the field. The library
+    shows it: see `library_grouping.keep_acts_whole`.
+    """
+    raw_value = (artist_value or "").strip()
+    if "&" not in raw_value:
+        return []
+    found: List[tuple[str, List[str], bool, bool]] = []
+    pieces = [piece.strip() for piece in _HARD_SPLIT_PATTERN.split(_hold_slashes(raw_value)) if piece.strip()]
+    for piece in pieces:
+        if "&" not in piece or piece.casefold() in PROTECTED_ARTIST_NAMES:
+            continue
+        if protected_spelling(piece) or is_one_act(piece) or _FILED_UNDER_THE.match(piece):
+            continue
+        held = _NAME_SUFFIX.sub(lambda match: _KEPT_COMMA + match.group(1), piece)
+        spans: List[tuple[int, int]] = []
+        joins: List[str] = []
+        start = 0
+        for match in _SPLIT_PATTERN.finditer(held):
+            if match.start() > start:
+                spans.append((start, match.start()))
+                joins.append(match.group(0).strip())
+            elif joins:
+                joins[-1] += match.group(0).strip()
+            start = match.end()
+        if start < len(held):
+            spans.append((start, len(held)))
+        joins = joins[: len(spans) - 1]
+        if len(spans) < 2 or len(spans) > _LONGEST_SEARCHED_LIST:
+            continue
+        for last in range(1, len(spans)):
+            if joins[last - 1] != "&":
+                continue
+            for first in range(last - 1, -1, -1):
+                if joins[first] not in ("&", ","):
+                    break
+                stretch = _as_written(held[spans[first][0] : spans[last][1]])
+                names = [_as_written(held[a:b]).strip() for a, b in spans[first : last + 1]]
+                if not all(any(char.isalpha() for char in name) for name in names):
+                    continue
+                alone = first == 0 and last == len(spans) - 1
+                found.append((stretch.strip(), names, alone, alone and len(pieces) == 1))
+    return found
 
 
 # Between the names of a guest list: what `_SPLIT_PATTERN` cuts at, and the
@@ -328,7 +399,7 @@ def _names_between(text: str, separator, known=None, letters: bool = False) -> L
     """The names of a list cut at `separator`, each as it is written. A
     stretch of the list that is one act (`_one_act_of`) is one name, the
     longest such stretch first; "Jr." stays with the name it ends."""
-    held = _NAME_SUFFIX.sub(lambda match: _KEPT_COMMA + match.group(1), text)
+    held = _hold_slashes(_NAME_SUFFIX.sub(lambda match: _KEPT_COMMA + match.group(1), text))
     spans: List[tuple[int, int]] = []
     start = 0
     for match in separator.finditer(held):
@@ -347,13 +418,13 @@ def _names_between(text: str, separator, known=None, letters: bool = False) -> L
         taken = None
         if searched:
             for last in range(len(spans) - 1, index, -1):
-                stretch = held[spans[index][0] : spans[last][1]].replace(_KEPT_COMMA, ", ")
+                stretch = _as_written(held[spans[index][0] : spans[last][1]])
                 taken = _one_act_of(stretch, last - index + 1, known)
                 if taken:
                     index = last + 1
                     break
         if not taken:
-            taken = held[spans[index][0] : spans[index][1]].replace(_KEPT_COMMA, ", ")
+            taken = _as_written(held[spans[index][0] : spans[index][1]])
             index += 1
         names.append(taken)
     return names
@@ -385,11 +456,86 @@ def split_guest_names(text: Optional[str], known=None) -> List[str]:
     return cleaned
 
 
+# The words an artist field joins two names with, in the languages tags
+# are most often written in: "and", "with", and the "x", "vs" and "+" of a
+# collaboration. A fixed vocabulary, as the words of a language are. A
+# word joins two artists or sits inside one act's name ("Tides and I",
+# "Walking with Herons"), and which it is is not in the words: the
+# library shows it (`library_grouping.part_joined_names`).
+_AND_WORDS = ("and", "y", "e", "et", "und", "+")
+_WITH_WORDS = ("with", "con", "avec", "mit", "com", "x", "\u00d7", "vs", "vs.", "versus", "meets")
+# ("Duet with" is "with" said at more length.)
+_WORD_JOIN = re.compile(
+    r"\s+(?:(?:duet|dueto|duo|d\u00fao|duett)\s+(?=(?:"
+    + "|".join(re.escape(word) for word in ("with", "con", "avec", "mit", "com"))
+    + r")\s))?("
+    + "|".join(re.escape(word) for word in sorted(_AND_WORDS + _WITH_WORDS, key=len, reverse=True))
+    + r")\s+",
+    flags=re.IGNORECASE,
+)
+_BAND_WORDS = frozenset(
+    (
+        "the", "his", "her", "their", "los", "las", "el", "la", "su", "sus", "les", "le", "ses",
+        "die", "der", "das", "seine", "ihre", "os", "as", "seus", "suas", "gli", "il",
+    )
+)
+
+
+def begins_a_band(name: str) -> bool:
+    """Whether a name begins the way a band's does behind its leader's:
+    with "the", or "his", and more than that word."""
+    words = name.split()
+    return len(words) > 1 and words[0].casefold() in _BAND_WORDS
+
+
+def word_joined(name: Optional[str]) -> List[tuple[str, bool, tuple[int, int]]]:
+    """The names an act's name joins with a word, each with whether it is
+    a band's name behind an "and" ("Ada Vale and The Low Tide") and where
+    it stands in the name (its spaces run together): empty for a name
+    that joins none, and for one known to be one act's (the list at the
+    top of this file, a leader and "his" band).
+
+    Whether they are two artists is not for this to say: "Tides and I"
+    comes back as two names as well.
+    """
+    text = " ".join((name or "").split())
+    if not text or not _WORD_JOIN.search(text):
+        return []
+    if text.casefold() in PROTECTED_ARTIST_NAMES or protected_spelling(text) or is_one_act(text):
+        return []
+    ends = [(match.start(), match.end(), match.group(1).casefold()) for match in _WORD_JOIN.finditer(text)]
+    if all(word in _AND_WORDS for _, _, word in ends):
+        # An act kept whole as it is written with an "&" is the same act
+        # with the "and" of another language: "Hale y Wren".
+        written = _WORD_JOIN.sub(" & ", text)
+        if written.casefold() in PROTECTED_ARTIST_NAMES or protected_spelling(written):
+            return []
+    parts: List[tuple[str, bool, tuple[int, int]]] = []
+    start = 0
+    joiner = ""
+    for stop, after, word in ends + [(len(text), len(text), "")]:
+        piece = text[start:stop]
+        if not any(char.isalnum() for char in piece):
+            return []
+        parts.append((piece, bool(parts) and joiner in _AND_WORDS and begins_a_band(piece), (start, stop)))
+        joiner, start = word, after
+    if len({piece.casefold() for piece, _, _ in parts}) != len(parts):
+        # A name twice over names one act twice.
+        return []
+    return parts
+
+
 # "feat. X", "ft X", "featuring X" and the older "f/ X" and "w/ X".
 _FEATURE_PATTERN = re.compile(
     r"[\(\[]?\s*(?:\b(?:feat\.?|ft\.?|featuring)\s+|(?<![^\s\(\[])[fw]/\s*)([^\)\]]+)[\)\]]?",
     flags=re.IGNORECASE,
 )
+
+
+def guest_lists(text: Optional[str]) -> List[str]:
+    """What follows each feat./ft./featuring in a text, as it is written:
+    the lists of guests, uncut."""
+    return [found.strip() for found in _FEATURE_PATTERN.findall(text or "") if found.strip()]
 
 
 def extract_featured_artists(text: Optional[str], known=None) -> List[str]:

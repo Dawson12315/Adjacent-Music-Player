@@ -64,11 +64,18 @@ from app.models.track import Track
 from app.models.track_artist import TrackArtist
 from app.services.filename_metadata import VARIOUS_ARTISTS, KnownNames, is_disc_folder, is_various_name
 from app.services.library_covers import album_has_cover, cover_for_files, store_album_cover
-from app.services.metadata_normalizer import normalize_artist_name, title_guests
+from app.services.metadata_normalizer import normalize_artist, normalize_artist_name, title_guests
 from app.services.older_readers import older_album, older_artists
 from app.services.track_resolution import meaningful_artist, uncredited
 from app.services.track_responses import record_artist
-from app.utils.artist_parsing import split_guest_names
+from app.utils.artist_parsing import (
+    begins_a_band,
+    guest_lists,
+    joined_names,
+    split_artist_names,
+    split_guest_names,
+    word_joined,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -476,7 +483,7 @@ def add_guest_credits(db: Session, track_id: int, guests: Iterable[str], spelled
     position = max((credit.position or 0) for credit in credits) + 1
     added = 0
     for name in uncredited(names, wanted):
-        db.add(TrackArtist(track_id=track_id, artist_name=name, position=position + added))
+        db.add(TrackArtist(track_id=track_id, artist_name=name, position=position + added, billing=GUEST))
         added += 1
     return added
 
@@ -551,7 +558,16 @@ def credit_title_guests(db: Session) -> dict:
 
 
 # "Salt (with Ada Vale)", "Salt [duet with Ada Vale]".
-_SUNG_WITH = re.compile(r"[\(\[]\s*(duet\s+with|with)\s+([^()\[\]]+?)\s*[\)\]]", flags=re.IGNORECASE)
+# "with", in the languages a library's titles are most often written in
+# (English, Spanish and Italian, French, German, Portuguese), and the
+# Portuguese "part." A fixed vocabulary, as the words of a language are:
+# what decides whether a bracket is a credit is the library, below.
+_WITH_WORDS = ("with", "con", "avec", "mit", "com")
+_SUNG_WITH = re.compile(
+    r"[\(\[]\s*((?:(?:a\s+|en\s+|im\s+)?(?:duet|dueto|duo|d\u00fao|duett)\s+)?(?:" + "|".join(_WITH_WORDS) + r")|part\.)"
+    r"\s+([^()\[\]]+?)\s*[\)\]]",
+    flags=re.IGNORECASE,
+)
 
 
 def credit_with_guests(db: Session) -> dict:
@@ -563,7 +579,9 @@ def credit_with_guests(db: Session) -> dict:
     it names someone this library credits on another song too (one name
     of several is enough: "with Ada Vale & Ori Penn"), or where it says
     "duet with". The title keeps its words either way, as the libraries
-    that write it so show it.
+    that write it so show it. The same in the other languages titles are
+    written in: "Sal (con Ada Vale)", "Sel (avec Ada Vale)", "Salz (mit
+    Ada Vale)", "Sal (com Ada Vale)", "Sal (part. Ada Vale)".
 
     Decided from the rows and not as a file is read: a song may arrive
     before the artist it is sung with does, and then gains the credit on
@@ -573,12 +591,11 @@ def credit_with_guests(db: Session) -> dict:
     found: dict[int, list[tuple[bool, str]]] = {}
     seen_to: dict[int, set[str]] = {}
     rows = db.query(Track.id, Track.title, Track.scan_record).filter(
-        Track.title.ilike("%with %"), Track.scan_record.isnot(None)
+        or_(*(Track.title.ilike(f"%{word} %") for word in (*_WITH_WORDS, "part."))), Track.scan_record.isnot(None)
     ).all()
     for track_id, title, text in rows:
-        brackets = [
-            (match.group(1).casefold().startswith("duet"), match.group(2)) for match in _SUNG_WITH.finditer(title or "")
-        ]
+        # "duet with", in any of them, says it is a credit by itself.
+        brackets = [(len(match.group(1).split()) > 1, match.group(2)) for match in _SUNG_WITH.finditer(title or "")]
         if not brackets:
             continue
         try:
@@ -640,6 +657,768 @@ def credit_with_guests(db: Session) -> dict:
         db.flush()
     db.commit()
     return {"songs": songs, "credits": added}
+
+
+# --- acts ---------------------------------------------------------------------
+
+
+def _written_lists(field: Optional[str], titles: Iterable[Optional[str]]) -> list[tuple[str, bool]]:
+    """Every list of names a row's tags write with an "&" in it, each with
+    whether it is the artist field itself: that field without its guests,
+    the guests it names, and the guests the title names."""
+    lists: list[tuple[str, bool]] = []
+    if field and "&" in field:
+        lead = normalize_artist(field)
+        if lead and "&" in lead:
+            lists.append((lead, True))
+        lists.extend((text, False) for text in guest_lists(field) if "&" in text)
+    for title in dict.fromkeys(title for title in titles if title and "&" in title):
+        lists.extend((text, False) for text in guest_lists(title) if "&" in text)
+        lists.extend((match.group(2), False) for match in _SUNG_WITH.finditer(title) if "&" in match.group(2))
+    return lists
+
+
+def _noted_text(record: dict) -> Optional[str]:
+    """The name a row's artist was read from, where that was not its artist
+    tag (a file's name, a folder): see `track_resolution`."""
+    text = _seen(record).get("artist_text")
+    return text if isinstance(text, str) and text.strip() else None
+
+
+_VERSION_NOTE = re.compile(r"\s*[\(\[][^()\[\]]*[\)\]]\s*$")
+
+
+def _song_of(title: Optional[str]) -> str:
+    """The song a title names, whichever version of it this is: the title
+    without the notes that end it ("(Remix)", "[Live]", "- Radio Edit")."""
+    text = (title or "").strip()
+    while True:
+        cut = _VERSION_NOTE.sub("", text)
+        if cut == text or not cut.strip():
+            break
+        text = cut
+    head = re.split(r"\s+[-\u2013\u2014]\s+", text, maxsplit=1)[0]
+    return spelling_key(head.strip() or text)
+
+
+def _spaced(text: Optional[str]) -> str:
+    """A name as the words two spellings of it share, a space either side
+    of each: what one written list is searched for another in."""
+    return f" {' '.join(_artist_words(text))} "
+
+
+def library_acts(db: Session) -> tuple[dict[str, str], dict[str, tuple[str, ...]], dict[int, list[tuple[str, bool]]]]:
+    """The names this library shows to be one act's, though an "&" joins
+    two names in them: key -> the name as most files write it; with the
+    names each is read as, and the lists each row's tags write.
+
+    "Hale & Wren" may be a duo or two artists on one song, and nothing in
+    a file says which. The library does. Where Hale is credited on some
+    song that does not say "Hale & Wren", or Wren is, they are two artists
+    who made a song together. Where neither is named anywhere but in
+    "Hale & Wren", and that is the artist of more than one song, it is the
+    name of one act.
+
+    More than one song, because two people nobody has anything else by
+    who made one song together look the same as a duo with one song, and
+    are the commoner case: a library of singles is full of them. The
+    versions of one song ("Salt", "Salt (Remix)") are one song here. One
+    song is enough where the second name is a band's behind its leader's
+    ("Hale & The Wrens"): two people who made one song are not called
+    that.
+
+    And a file may say it of itself: one whose tags list who the song is
+    by, one by one, and give "Hale & Wren" as one of them
+    (`track_resolution`: the row's record notes it). What one file says
+    of a name holds for the library's other songs by it.
+
+    The end of a longer list ("Ada Vale, Hale & Wren") counts for nothing
+    by itself: three artists on one song are not one artist and a duo. It
+    is read as the act once "Hale & Wren" is one from songs of its own.
+    And a longer name ("Hale, Wren & Finch", "Hale & Wren & Finch") is an
+    act only where it is the whole artist of every song that writes it.
+
+    Decided over the whole library and not as a file is read, so that it
+    does not depend on which file is read first, and decided again after
+    every scan: the day a song of Wren's own arrives, the two are parted.
+    """
+    written: dict[int, list[tuple[str, bool]]] = {}
+    rows = db.query(Track.id, Track.raw_artist, Track.raw_title, Track.title, Track.scan_record).filter(
+        or_(
+            Track.raw_artist.like("%&%"),
+            Track.raw_title.like("%&%"),
+            Track.title.like("%&%"),
+            Track.scan_record.like('%"artist_text"%'),
+        )
+    )
+    song_of: dict[int, str] = {}
+    listed: set[str] = set()
+    for track_id, raw_artist, raw_title, title, text in rows:
+        field = raw_artist
+        if text and ('"artist_text"' in text or '"acts_listed"' in text):
+            try:
+                record = json.loads(text)
+            except (TypeError, ValueError):
+                record = {}
+            if not isinstance(record, dict):
+                record = {}
+            field = _noted_text(record) or raw_artist
+            listed |= {artist_key(name) for name in _seen(record).get("acts_listed") or [] if isinstance(name, str)}
+        lists = _written_lists(field, (raw_title, title))
+        if lists:
+            written[track_id] = lists
+            song_of[track_id] = _song_of(title or raw_title) or str(track_id)
+
+    # What each list may be joining, worked out once per spelling of it.
+    stretches: dict[tuple[str, bool], list[tuple[str, tuple[str, ...], str, bool, bool, bool]]] = {}
+    for lists in written.values():
+        for entry in lists:
+            if entry in stretches:
+                continue
+            text, is_field = entry
+            stretches[entry] = [
+                (
+                    artist_key(stretch),
+                    tuple(artist_key(normalize_artist_name(name)) for name in names),
+                    normalize_artist_name(stretch),
+                    alone and is_field,
+                    whole and is_field,
+                    len(names) == 2 and begins_a_band(names[1].strip()),
+                )
+                for stretch, names, alone, whole in joined_names(text)
+            ]
+
+    names_of: dict[str, tuple[str, ...]] = {}
+    searched: dict[str, str] = {}
+    spellings: dict[str, Counter] = defaultdict(Counter)
+    its_songs: dict[str, set[str]] = defaultdict(set)
+    always_whole: dict[str, bool] = {}
+    with_a_band: set[str] = set()
+    for track_id, lists in written.items():
+        here: dict[str, tuple[bool, bool]] = {}
+        for entry in lists:
+            for key, names, stretch, alone, whole, banded in stretches[entry]:
+                if banded:
+                    with_a_band.add(key)
+                if not key or not all(names) or len(set(names)) != len(names) or key in names:
+                    # A name twice over ("Ada Vale & Ada Vale") names one act twice.
+                    continue
+                names_of.setdefault(key, names)
+                searched.setdefault(key, _spaced(stretch))
+                spellings[key][stretch] += 1
+                was_alone, was_whole = here.get(key, (False, False))
+                here[key] = (was_alone or alone, was_whole or whole)
+        for key, (alone, whole) in here.items():
+            if alone:
+                its_songs[key].add(song_of[track_id])
+            always_whole[key] = always_whole.get(key, True) and whole
+
+    candidates = {
+        key
+        for key, names in names_of.items()
+        if (len(its_songs[key]) > 1 and (len(names) == 2 or always_whole[key]))
+        or (its_songs[key] and key in with_a_band)
+    }
+    # What a file's own tags give as one act is one, whoever else the
+    # library has.
+    listed &= set(names_of)
+    if not candidates and not listed:
+        return {}, names_of, written
+
+    # Who stands apart: a name credited on a song that does not write the
+    # stretch. A song whose tags join no names writes none.
+    joins: dict[str, list[str]] = defaultdict(list)
+    for key in candidates:
+        for name in names_of[key]:
+            joins[name].append(key)
+    texts: dict[int, list[str]] = {}
+    keys: dict[str, str] = {}
+    apart: set[str] = set()
+    for track_id, name in db.query(TrackArtist.track_id, TrackArtist.artist_name):
+        if not name:
+            continue
+        key = keys.get(name)
+        if key is None:
+            key = keys[name] = artist_key(name)
+        # A credit this pass joined counts as the names it was joined from:
+        # what is decided here must not rest on what was decided last time.
+        for credited in (key, *names_of.get(key, ())):
+            for candidate in joins.get(credited, ()):
+                if candidate in apart or candidate == key:
+                    # (The whole name as one credit is not its names
+                    # standing apart, however the song's tag joins them:
+                    # "Hale and Wren".)
+                    continue
+                if track_id not in texts:
+                    texts[track_id] = [_spaced(text) for text, _ in written.get(track_id, ())]
+                if not any(searched[candidate] in text for text in texts[track_id]):
+                    apart.add(candidate)
+
+    acts: dict[str, str] = {}
+    for key in (candidates - apart) | listed:
+        counted = spellings[key]
+        acts[key] = max(counted, key=lambda spelling: (counted[spelling], _spelling_quality(spelling)))
+    return acts, names_of, written
+
+
+def _numbered(credits: list[TrackArtist]) -> None:
+    for position, credit in enumerate(credits):
+        if credit.position != position:
+            credit.position = position
+
+
+def keep_acts_whole(db: Session) -> dict:
+    """Show under one name the acts this library shows to be one
+    (`library_acts`), and part the ones it no longer does. Returns how many
+    songs were joined and parted, and the rows changed.
+
+    A file is read alone and "Hale & Wren" is read as two artists, the
+    song Hale's with Wren credited. Here the two credits become one, the
+    song's artist with them, and the artist the record is filed under
+    where a song of the record is theirs. Left alone: a song whose artist
+    someone typed, one kept from an older build, one MusicBrainz filled
+    in. Each row's record notes what was joined, so that it can be parted
+    again the day the library shows the two apart.
+    """
+    acts, names_of, written = library_acts(db)
+
+    noted_ids = {
+        track_id
+        for (track_id,) in db.query(Track.id).filter(
+            or_(Track.scan_record.like('%"acts"%'), Track.scan_record.like('%"act_album_artist"%'))
+        )
+    }
+    wanted: dict[int, list[str]] = {}
+    for track_id, lists in written.items():
+        found: list[str] = []
+        for text, is_field in lists:
+            read = split_artist_names(text, lambda name: artist_key(name) in acts)
+            found.extend(key for key in (artist_key(name) for name in read) if key in acts and key not in found)
+        if found:
+            wanted[track_id] = found
+
+    joined = 0
+    parted = 0
+    changed: set[int] = set()
+    theirs: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    ids = sorted(set(wanted) | noted_ids)
+    for chunk in _chunks(ids):
+        credits_of: dict[int, list[TrackArtist]] = defaultdict(list)
+        for credit in (
+            db.query(TrackArtist)
+            .filter(TrackArtist.track_id.in_(chunk))
+            .order_by(TrackArtist.position.asc(), TrackArtist.id.asc())
+        ):
+            credits_of[credit.track_id].append(credit)
+        for track in db.query(Track).filter(Track.id.in_(chunk)).all():
+            record = _record_of(track)
+            source = _source(record, "artist")
+            seen = dict(_seen(record))
+            noted = [name for name in (seen.get("acts") or []) if isinstance(name, str)]
+            credits = credits_of.get(track.id, [])
+            touched = False
+
+            # Parted first: what the row was joined into and the library
+            # no longer shows to be one act.
+            for name in list(noted):
+                if artist_key(name) in acts:
+                    continue
+                noted.remove(name)
+                index = next((i for i, credit in enumerate(credits) if artist_key(credit.artist_name) == artist_key(name)), None)
+                parts = [part for part in (normalize_artist_name(part) for part in split_artist_names(name)) if part]
+                if index is None or len(parts) < 2:
+                    continue
+                have = {credit.artist_name.casefold() for position, credit in enumerate(credits) if position != index}
+                fresh = [part for part in parts if part.casefold() not in have]
+                if not fresh:
+                    db.delete(credits.pop(index))
+                else:
+                    credits[index].artist_name = fresh[0]
+                    credits[index].billing = None
+                    for offset, part in enumerate(fresh[1:], start=1):
+                        credit = TrackArtist(track_id=track.id, artist_name=part, position=0)
+                        db.add(credit)
+                        credits.insert(index + offset, credit)
+                _numbered(credits)
+                if track.artist and artist_key(track.artist) == artist_key(name) and source not in ("edit", "renamed", "lookup"):
+                    track.artist = seen.get("act_artist") or parts[0]
+                    record["artist"] = [source, track.artist]
+                parted += 1
+                touched = True
+            if not noted:
+                seen.pop("act_artist", None)
+
+            # Then joined, where the artist is the scanner's own reading.
+            if source not in ("edit", "renamed", "lookup") and _is_the_scanners(record, "artist", track.artist):
+                for key in wanted.get(track.id, ()):
+                    name, names = acts[key], list(names_of[key])
+                    read = [artist_key(credit.artist_name) for credit in credits]
+                    if key in read:
+                        # Whole already: a guest list is read with the acts
+                        # the library has. Noted all the same, so that it
+                        # is parted with the others if the act ever is.
+                        if name not in noted:
+                            noted.append(name)
+                        continue
+                    at = next((i for i in range(len(read) - len(names) + 1) if read[i : i + len(names)] == names), None)
+                    if at is None:
+                        continue
+                    first = credits[at]
+                    for credit in credits[at + 1 : at + len(names)]:
+                        db.delete(credit)
+                    del credits[at + 1 : at + len(names)]
+                    if at == 0 and track.artist and artist_key(track.artist) == names[0]:
+                        seen["act_artist"] = track.artist
+                        track.artist = name
+                        record["artist"] = [source, name]
+                    first.artist_name = name
+                    first.billing = None
+                    _numbered(credits)
+                    if name not in noted:
+                        noted.append(name)
+                    joined += 1
+                    touched = True
+
+            if track.artist and artist_key(track.artist) in acts and track.album:
+                theirs[artist_key(track.artist)].add((album_folder_of(track.file_path or ""), spelling_key(track.album)))
+
+            # The record's artist, where it was joined and is no longer one.
+            before = seen.get("act_album_artist")
+            if before and not (track.album_artist and artist_key(track.album_artist) in acts):
+                if track.album_artist and _source(record, "album_artist") not in ("edit", "renamed", "lookup"):
+                    entry = record.get("album_artist")
+                    if len(split_artist_names(track.album_artist)) > 1:
+                        track.album_artist = before
+                        record["album_artist"] = [entry[0] if isinstance(entry, list) and entry else "tag", before]
+                seen.pop("act_album_artist", None)
+                touched = True
+
+            if touched or (seen.get("acts") or []) != noted:
+                if noted:
+                    seen["acts"] = noted
+                else:
+                    seen.pop("acts", None)
+                if seen:
+                    record["_seen"] = seen
+                else:
+                    record.pop("_seen", None)
+                track.scan_record = json.dumps(record, ensure_ascii=False)
+                changed.add(track.id)
+        db.flush()
+
+    # The artist a record is filed under: read off an album-artist tag of
+    # "Hale & Wren" it is "Hale", which nobody is. On a record with a song
+    # of the act's, it is the act.
+    if theirs:
+        first_names = {names_of[key][0]: key for key in theirs}
+        filed = [
+            name
+            for (name,) in db.query(Track.album_artist).filter(Track.album_artist.isnot(None)).distinct()
+            if name and artist_key(name) in first_names
+        ]
+        for chunk in _chunks(sorted(filed)):
+            for track in db.query(Track).filter(Track.album_artist.in_(chunk)).all():
+                key = first_names[artist_key(track.album_artist)]
+                if not track.album or (album_folder_of(track.file_path or ""), spelling_key(track.album)) not in theirs[key]:
+                    continue
+                record = _record_of(track)
+                entry = record.get("album_artist")
+                if isinstance(entry, list) and entry and entry[0] in ("edit", "renamed", "lookup"):
+                    continue
+                if not _is_the_scanners(record, "album_artist", track.album_artist):
+                    continue
+                seen = dict(_seen(record))
+                seen["act_album_artist"] = track.album_artist
+                track.album_artist = acts[key]
+                record["album_artist"] = [entry[0] if isinstance(entry, list) and entry else "tag", acts[key]]
+                record["_seen"] = seen
+                track.scan_record = json.dumps(record, ensure_ascii=False)
+                changed.add(track.id)
+    db.commit()
+    return {"joined": joined, "parted": parted, "ids": changed}
+
+
+# --- names joined by a word -------------------------------------------------------
+
+
+def part_joined_names(db: Session) -> dict:
+    """Show as the artists they are the names a word joins where the
+    library shows them to be two, and put back whole the ones it no longer
+    does. Returns how many songs were parted and joined, and the rows
+    changed.
+
+    "Marlow Finch and Ada Vale", "Marlow Finch x Ada Vale", "Marlow Finch
+    with Ada Vale" may be two artists on one song or one act's name
+    ("Tides and I", "Walking with Herons"), and nothing in the words says
+    which. A file is read alone and the name is kept whole. The library
+    shows the rest: where it has Marlow Finch, or Ada Vale, as an artist
+    of some other song, the name joins two artists, and the song is
+    Marlow Finch's with Ada Vale billed beside them. Where it has neither
+    anywhere else, the name stays as it is written.
+
+    A band's name behind an "and" ("Ada Vale and The Low Tide") stays with
+    its leader's, whatever else of the leader's the library has: it is
+    parted only where the library credits that band by itself.
+
+    Left alone: a song whose artist someone typed, one kept from an older
+    build, one MusicBrainz filled in. Each row's record notes what was
+    parted, so that it is put back the day the library stops showing the
+    two apart (the other song is deleted), and so that what is decided
+    here never rests on what was decided here before.
+    """
+    noted: dict[int, dict] = {}
+    seen_to: set[int] = set()
+    once_whole: set[str] = set()
+    for track_id, text in db.query(Track.id, Track.scan_record).filter(Track.scan_record.like('%"parted%')):
+        try:
+            record = json.loads(text)
+        except (TypeError, ValueError):
+            continue
+        seen = _seen(record) if isinstance(record, dict) else {}
+        parted = seen.get("parted")
+        if isinstance(parted, dict) and parted:
+            noted[track_id] = parted
+            seen_to.add(track_id)
+            once_whole |= set(parted)
+        filed_as = seen.get("parted_album_artist")
+        if isinstance(filed_as, list) and len(filed_as) == 2:
+            seen_to.add(track_id)
+            once_whole.add(filed_as[0])
+
+    credited = [(track_id, name) for track_id, name in db.query(TrackArtist.track_id, TrackArtist.artist_name) if name]
+    filed = {name for (name,) in db.query(Track.album_artist).filter(Track.album_artist.isnot(None)).distinct() if name}
+    joined: dict[str, list] = {}
+    for name in {name for _, name in credited} | filed | once_whole:
+        parts = word_joined(name)
+        if parts:
+            joined[name] = parts
+    if not joined and not seen_to:
+        return {"parted": 0, "joined": 0, "ids": set()}
+
+    # Who stands apart: a name credited on a song, other than by this
+    # pass having cut it out of a longer one there.
+    keys: dict[str, str] = {}
+
+    def key_of(name: str) -> str:
+        key = keys.get(name)
+        if key is None:
+            key = keys[name] = artist_key(normalize_artist_name(name) or name)
+        return key
+
+    wanted = {key_of(piece) for parts in joined.values() for piece, _, _ in parts}
+    made_here = {
+        track_id: {key_of(name) for names in parted.values() if isinstance(names, list) for name in names}
+        for track_id, parted in noted.items()
+    }
+    apart: set[str] = set()
+    for track_id, name in credited:
+        key = key_of(name)
+        if key in wanted and key not in apart and key not in made_here.get(track_id, ()):
+            apart.add(key)
+
+    cuts: dict[str, list[str]] = {}
+    for name, parts in joined.items():
+        if not any(key_of(piece) in apart for piece, _, _ in parts):
+            continue
+        text = " ".join(name.split())
+        spans: list[tuple[int, int]] = []
+        for piece, banded, (start, end) in parts:
+            if spans and banded and key_of(piece) not in apart:
+                spans[-1] = (spans[-1][0], end)
+            else:
+                spans.append((start, end))
+        names = [normalize_artist_name(text[start:end]) for start, end in spans]
+        if len(names) > 1 and all(names):
+            cuts[name] = names
+
+    ids = set(seen_to)
+    for chunk in _chunks(sorted(cuts)):
+        ids |= {track_id for (track_id,) in db.query(TrackArtist.track_id).filter(TrackArtist.artist_name.in_(chunk))}
+        ids |= {track_id for (track_id,) in db.query(Track.id).filter(Track.album_artist.in_(chunk))}
+
+    parted = 0
+    rejoined = 0
+    changed: set[int] = set()
+    held = ("edit", "renamed", "lookup")
+    for chunk in _chunks(sorted(ids)):
+        credits_of: dict[int, list[TrackArtist]] = defaultdict(list)
+        for credit in (
+            db.query(TrackArtist)
+            .filter(TrackArtist.track_id.in_(chunk))
+            .order_by(TrackArtist.position.asc(), TrackArtist.id.asc())
+        ):
+            credits_of[credit.track_id].append(credit)
+        for track in db.query(Track).filter(Track.id.in_(chunk)).all():
+            record = _record_of(track)
+            source = _source(record, "artist")
+            seen = dict(_seen(record))
+            notes = {name: list(names) for name, names in (seen.get("parted") or {}).items() if isinstance(names, list)}
+            credits = credits_of.get(track.id, [])
+            touched = False
+
+            # Put back first: what was parted here and the library no
+            # longer shows apart.
+            for whole, added in list(notes.items()):
+                if whole in cuts:
+                    continue
+                del notes[whole]
+                touched = True
+                theirs = [credit for credit in credits if any(key_of(credit.artist_name) == key_of(name) for name in added)]
+                if not theirs:
+                    continue
+                first = theirs[0]
+                if track.artist and key_of(track.artist) == key_of(first.artist_name) and seen.get("parted_artist") == whole:
+                    if source not in held:
+                        track.artist = whole
+                        record["artist"] = [source, whole]
+                first.artist_name = whole
+                first.billing = None
+                for credit in theirs[1:]:
+                    credits.remove(credit)
+                    db.delete(credit)
+                _numbered(credits)
+                rejoined += 1
+            if seen.get("parted_artist") and seen["parted_artist"] not in notes:
+                seen.pop("parted_artist", None)
+
+            # Then parted, where the artist is the scanner's own reading.
+            if source not in held and _is_the_scanners(record, "artist", track.artist):
+                for credit in list(credits):
+                    whole = credit.artist_name
+                    names = cuts.get(whole)
+                    if not names:
+                        continue
+                    at = credits.index(credit)
+                    have = {key_of(other.artist_name) for other in credits if other is not credit}
+                    fresh = [name for name in names if key_of(name) not in have]
+                    if track.artist and key_of(track.artist) == key_of(whole):
+                        seen["parted_artist"] = whole
+                        track.artist = names[0]
+                        record["artist"] = [source, names[0]]
+                    if not fresh:
+                        credits.remove(credit)
+                        db.delete(credit)
+                    else:
+                        credit.artist_name = fresh[0]
+                        credit.billing = None
+                        for offset, name in enumerate(fresh[1:], start=1):
+                            added = TrackArtist(track_id=track.id, artist_name=name, position=0)
+                            db.add(added)
+                            credits.insert(at + offset, added)
+                    _numbered(credits)
+                    notes[whole] = fresh
+                    parted += 1
+                    touched = True
+
+            # The artist a record is filed under, the same way.
+            before = seen.get("parted_album_artist")
+            entry = record.get("album_artist")
+            own = not (isinstance(entry, list) and entry and entry[0] in held) and _is_the_scanners(
+                record, "album_artist", track.album_artist
+            )
+            if track.album_artist in cuts and own:
+                first = cuts[track.album_artist][0]
+                seen["parted_album_artist"] = [track.album_artist, first]
+                track.album_artist = first
+                record["album_artist"] = [entry[0] if isinstance(entry, list) and entry else "tag", first]
+                touched = True
+            elif isinstance(before, list) and len(before) == 2 and before[0] not in cuts:
+                if own and track.album_artist == before[1]:
+                    track.album_artist = before[0]
+                    record["album_artist"] = [entry[0] if isinstance(entry, list) and entry else "tag", before[0]]
+                seen.pop("parted_album_artist", None)
+                touched = True
+
+            if touched:
+                if notes:
+                    seen["parted"] = notes
+                else:
+                    seen.pop("parted", None)
+                if seen:
+                    record["_seen"] = seen
+                else:
+                    record.pop("_seen", None)
+                track.scan_record = json.dumps(record, ensure_ascii=False)
+                changed.add(track.id)
+        db.flush()
+    db.commit()
+    return {"parted": parted, "joined": rejoined, "ids": changed}
+
+
+def settle_joined_names(db: Session) -> dict:
+    """Decide, over the whole library, which joined names are one act's
+    and which are two artists': the ones an "&" joins (`keep_acts_whole`)
+    and the ones a word does (`part_joined_names`). Returns how many songs
+    were joined and parted, and the rows changed.
+
+    Each rests on who the library credits apart, and each changes that:
+    "Hale and Wren" shown as two artists is Hale named without Wren,
+    which says something of "Hale & Finch". So they are run in turn until
+    neither finds anything more, which a library that has not changed
+    takes one turn to say.
+    """
+    found = {"joined": 0, "parted": 0, "ids": set()}
+    for _ in range(4):
+        acts = keep_acts_whole(db)
+        words = part_joined_names(db)
+        found["joined"] += acts["joined"] + words["joined"]
+        found["parted"] += acts["parted"] + words["parted"]
+        found["ids"] |= acts["ids"] | words["ids"]
+        if not acts["ids"] and not words["ids"]:
+            break
+    return found
+
+
+def _billed_keys(field: Optional[str]) -> frozenset:
+    """The keys of the acts an artist field itself names: each name it is
+    read as, and each stretch of it that may be one act's name."""
+    lead = normalize_artist(field) if field else None
+    if not lead:
+        return frozenset()
+    keys = {artist_key(normalize_artist_name(name)) for name in split_artist_names(lead)}
+    keys |= {artist_key(stretch) for stretch, *_ in joined_names(lead)}
+    keys |= {artist_key(normalize_artist_name(piece)) for piece in re.split(r"\s*[;/]\s*", lead) if piece.strip()}
+    # And each name a word joins ("Marlow Finch and Ada Vale"), where the
+    # library shows those to be two artists (`part_joined_names`).
+    for name in split_artist_names(lead):
+        keys |= {artist_key(normalize_artist_name(piece)) for piece, _, _ in word_joined(name)}
+    keys.discard("")
+    return frozenset(keys)
+
+
+GUEST, BILLED, THEIRS = 0, 1, 2
+
+
+def settle_billing(db: Session, track_ids: Iterable[int] = ()) -> int:
+    """Say of each credit how the song bills it: a guest ("feat. Ada
+    Vale", in the artist field or in the title), an act the song's own
+    artist field names beside its artist ("Marlow Finch & Ada Vale"), or
+    one the song is theirs to: its artist, or billed beside them on most
+    of the record the song is on. Returns how many credits were settled.
+
+    The Artists list is the artists a library has songs and records by.
+    A record two people made is by both, and only one of them can be the
+    name it is filed under: the other is listed for being billed through
+    it. Billed on one song of somebody else's record, they are a guest in
+    all but the way it is written, and are listed no more than one is.
+
+    A single has no "most of the record". It is theirs too where its own
+    album-artist tag names them ("Marlow Finch & Ada Vale" on the single
+    the two made), or where it carries no such tag and its artist field
+    is all that says whose it is. Where that tag names Marlow Finch
+    alone, Ada Vale is a guest on it, however the artist field is
+    punctuated.
+
+    Settled for the songs in `track_ids` (the ones a scan read) and for
+    every credit nothing has settled yet, from the artist field each row
+    keeps: no file is opened. What a record shows is then counted across
+    the library, so that a song added to a record counts for the others.
+    """
+    ids = {track_id for track_id in track_ids} | {
+        track_id for (track_id,) in db.query(TrackArtist.track_id).filter(TrackArtist.billing.is_(None)).distinct()
+    }
+    settled = 0
+    cache: dict[Optional[str], frozenset] = {}
+    for chunk in _chunks(sorted(ids)):
+        credits_of: dict[int, list[TrackArtist]] = defaultdict(list)
+        for credit in (
+            db.query(TrackArtist)
+            .filter(TrackArtist.track_id.in_(chunk))
+            .order_by(TrackArtist.position.asc(), TrackArtist.id.asc())
+        ):
+            credits_of[credit.track_id].append(credit)
+        rows = db.query(Track.id, Track.artist, Track.raw_artist, Track.scan_record).filter(Track.id.in_(chunk))
+        for track_id, artist, raw_artist, text in rows:
+            field = raw_artist
+            if text and '"artist_text"' in text:
+                try:
+                    record = json.loads(text)
+                except (TypeError, ValueError):
+                    record = {}
+                field = (_noted_text(record) if isinstance(record, dict) else None) or raw_artist
+            if field not in cache:
+                cache[field] = _billed_keys(field)
+            named = cache[field]
+            own = artist_key(artist) if artist else ""
+            for index, credit in enumerate(credits_of.get(track_id, ())):
+                key = artist_key(credit.artist_name)
+                if index == 0 or key == own:
+                    billing = THEIRS
+                elif key in named:
+                    # Whether the record is theirs too is counted below.
+                    billing = credit.billing if credit.billing in (BILLED, THEIRS) else BILLED
+                else:
+                    billing = GUEST
+                if credit.billing != billing:
+                    credit.billing = billing
+                    settled += 1
+        db.flush()
+
+    # A record is theirs too who is billed on most of its songs, where it
+    # has more than one.
+    beside = (
+        db.query(
+            TrackArtist.id, TrackArtist.artist_name, TrackArtist.billing,
+            Track.artist, Track.album, Track.file_path, Track.album_artist, Track.scan_record,
+        )
+        .join(Track, Track.id == TrackArtist.track_id)
+        .filter(TrackArtist.billing.in_((BILLED, THEIRS)), TrackArtist.position > 0)
+        .all()
+    )
+    on_record: dict[tuple, list[tuple[int, int, bool]]] = defaultdict(list)
+    albums: set[str] = set()
+    for credit_id, name, billing, artist, album, path, album_artist, text in beside:
+        key = artist_key(name)
+        if key == (artist_key(artist) if artist else ""):
+            continue
+        record_key = (album_folder_of(path or ""), spelling_key(album)) if album else None
+        on_record[(key, record_key)].append((credit_id, billing, _record_names(key, album_artist, text)))
+        if album:
+            albums.add(album)
+    sizes: Counter = Counter()
+    for chunk in _chunks(sorted(albums)):
+        for album, path in db.query(Track.album, Track.file_path).filter(Track.album.in_(chunk)):
+            sizes[(album_folder_of(path or ""), spelling_key(album))] += 1
+    changes: dict[int, list[int]] = {BILLED: [], THEIRS: []}
+    for (_, record_key), credits in on_record.items():
+        size = sizes.get(record_key, 0) if record_key else 0
+        for credit_id, billing, named in credits:
+            if size > 1:
+                wanted = THEIRS if len(credits) * 2 > size else BILLED
+            else:
+                # A record of one song has no "most of it": it is theirs
+                # too where its own artist tag names them.
+                wanted = THEIRS if named else BILLED
+            if billing != wanted:
+                changes[wanted].append(credit_id)
+    for wanted, credit_ids in changes.items():
+        for chunk in _chunks(credit_ids):
+            db.query(TrackArtist).filter(TrackArtist.id.in_(chunk)).update({TrackArtist.billing: wanted}, synchronize_session=False)
+            settled += len(chunk)
+    db.commit()
+    return settled
+
+
+def _record_names(key: str, album_artist: Optional[str], text: Optional[str]) -> bool:
+    """Whether the record a song is on is, by its own tags, also the
+    artist's whose key this is: its album-artist tag names them beside
+    the one it is filed under ("Marlow Finch & Ada Vale"), or it has no
+    such tag and nobody it is filed under, so that the song's artist
+    field is all that says whose it is."""
+    if not album_artist:
+        return True
+    if not text or ('"album_artist_text"' not in text and '"parted_album_artist"' not in text):
+        return False
+    try:
+        record = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    seen = _seen(record) if isinstance(record, dict) else {}
+    written = seen.get("album_artist_text")
+    if isinstance(written, str) and key in _billed_keys(written):
+        return True
+    filed_as = seen.get("parted_album_artist")
+    return isinstance(filed_as, list) and bool(filed_as) and key in _billed_keys(str(filed_as[0]))
 
 
 def _one_name(field: str, read: str, shown: str) -> bool:
@@ -948,18 +1727,240 @@ def _parts_of_one_record(db: Session, first: str, second: str, album: str, years
     return True
 
 
+def _share_a_song(one: list[Track], other: list[Track]) -> bool:
+    """Whether two sets of songs have one in common, in any version: an
+    album and its single do (the single is a song of the album, and its
+    remixes), and the two discs of one record do not."""
+    songs = {_song_of(track.title) for track in one if track.title}
+    return any(track.title and _song_of(track.title) in songs for track in other)
+
+
+# What a file's tags say of the release it is from (`metadata._release`):
+# its MusicBrainz id, its barcode or catalogue number, what kind of release
+# it is, what it was ripped from, how many discs it has.
+_RELEASE_MARKS = ("id", "code", "kind", "media", "discs")
+
+
+def _mark(rows: list[Track], seen: dict[int, dict], name: str):
+    """What most of these songs' tags say of their release, for one of
+    `_RELEASE_MARKS`; None where most say nothing."""
+    counted: Counter = Counter()
+    for track in rows:
+        release = seen.get(track.id, {}).get("release")
+        counted[release.get(name) if isinstance(release, dict) else None] += 1
+    return counted.most_common(1)[0][0] if counted else None
+
+
+def _a_copy_of(part: list[Track], whole: list[Track], seen: dict[int, dict]) -> bool:
+    """Whether `part` is a second copy of some of `whole`'s files and no
+    release of its own: every song of it is the same title at the same
+    place there, and it is the whole of it over again, or its tags say
+    nothing else of the release than the other's do: as many songs, and
+    no other number of discs, barcode, kind, or thing it was ripped from.
+
+    (A single whose song opens the album is the same title at the same
+    place too, and its tags count one song where the album's count
+    eleven. A record that is song for song the first disc of a longer
+    edition says "one disc", or carries another barcode.)"""
+    at = {(track.disc_number or 1, track.track_number): spelling_key(track.title or "") for track in whole if track.track_number}
+    if not all(
+        track.track_number and at.get((track.disc_number or 1, track.track_number)) == spelling_key(track.title or "")
+        for track in part
+    ):
+        return False
+    if len(_places(part)) >= len(at):
+        return True
+    known = [track for track in whole if track.id in seen]
+    if _most(seen[track.id].get("track_total") for track in part) != _most(
+        seen[track.id].get("track_total") for track in known
+    ):
+        return False
+    # (Tags that say nothing of the release say nothing against it: a
+    # stray second copy of a song, from somewhere else, rarely has them.)
+    for name in _RELEASE_MARKS:
+        here, there = _mark(part, seen, name), _mark(known, seen, name)
+        if here is not None and there is not None and here != there:
+            return False
+    return True
+
+
+def _declared_size(rows: list[Track], seen: dict[int, dict]) -> int:
+    """How many songs a release has: what its tags say, else what is here."""
+    total = _most(seen[track.id].get("track_total") for track in rows)
+    return total if isinstance(total, int) and total >= len(rows) else len(rows)
+
+
+def _by_its_size(album: str, size: int, kind: Optional[str] = None) -> str:
+    """A name for the smaller of two releases called the same, as shops
+    write it: a single has up to three songs and an EP up to six. (Not
+    where its own tags call it an album.)"""
+    if size <= 3 and kind != "album":
+        return f"{album} - Single"
+    if size <= 6 and kind != "album":
+        return f"{album} - EP"
+    return f"{album} ({size} songs)"
+
+
+def _names_for(
+    album: str, rows: list[Track], seen: dict[int, dict], main_year, main_kind=None, by_size: bool = True
+) -> list[str]:
+    """What the smaller of two releases under one name may be called,
+    the best first: by the kind of release its own tags say it is
+    ("Single", "EP") where the larger's do not say the same of itself, by
+    its year where the two are years apart, by its size where nothing
+    says more."""
+    names: list[str] = []
+    kind = _mark(rows, seen, "kind")
+    if kind == "single" and kind != main_kind:
+        names.append(f"{album} - Single")
+    elif kind == "ep" and kind != main_kind:
+        names.append(f"{album} - EP")
+    year = _most(track.year for track in rows)
+    if year and main_year and year != main_year:
+        names.append(f"{album} ({year})")
+    if by_size:
+        names.append(_by_its_size(album, _declared_size(rows, seen), kind))
+    return names
+
+
+def _rename_release(rows: list[Track], name: str) -> int:
+    for track in rows:
+        track.album = name
+        _patch_record(track, album=("release", name))
+    return len(rows)
+
+
+def _has_its_places(rows: list[Track], seen: dict[int, dict]) -> bool:
+    """Whether every song of these has a place of its own: by its tag, or
+    by the number in its file's name (which `settle_places` then uses)."""
+    numbered = [track for track in rows if track.track_number]
+    if len(_places(rows)) == len(numbered):
+        return True
+    by_name = [(track.disc_number or 1, seen[track.id].get("name_track")) for track in rows]
+    return all(isinstance(number, int) and number > 0 for _, number in by_name) and len(set(by_name)) == len(by_name)
+
+
+def _part_kinds(kinds: list[list[Track]], records: dict[int, dict], seen: dict[int, dict], taken: set[str]) -> int:
+    """Part the sets of songs one folder holds under one name, where they
+    are two releases: see `_releases_in_one_folder`."""
+    # The release with the most songs first; what does not clash with it
+    # is part of it (the second disc, with a total of its own).
+    ordered = sorted(kinds, key=lambda kind: (-_declared_size(kind, seen), -len(kind), kind[0].file_path))
+    main = list(ordered[0])
+    others: list[list[Track]] = []
+    for kind in ordered[1:]:
+        if _places(kind) & _places(main):
+            others.append(kind)
+        else:
+            main.extend(kind)
+    album = _most(track.album for track in main)
+    main_year = _most(track.year for track in main)
+    changed = 0
+    for kind in others:
+        if not _has_its_places(kind, seen):
+            continue
+        if not _share_a_song(main, kind):
+            continue
+        if not all(_is_the_scanners(records[track.id], "album", track.album) for track in kind):
+            continue
+        year = _most(track.year for track in kind)
+        differs = bool(year and main_year and year != main_year)
+        if not differs and _a_copy_of(kind, main, seen):
+            continue
+        names = _names_for(album, kind, seen, main_year, _mark(main, seen, "kind"))
+        name = next((name for name in names if spelling_key(name) not in taken), None)
+        if not name:
+            continue
+        taken.add(spelling_key(name))
+        changed += _rename_release(kind, name)
+    return changed
+
+
+def _releases_in_one_folder(rows: list[Track], taken: set[str]) -> int:
+    """Two releases in one folder under one name: an album and the single
+    a music manager filed with it. Returns how many rows' album changed.
+
+    Only where songs still claim the same places once the files' names
+    and the folders have been heard (`settle_places`), and the tags
+    themselves part them: the number of songs each says its release has
+    ("1/11" beside "1/3"), or some lying in disc folders and some loose
+    beside those; and where those say nothing, what else the tags say of
+    the release: its id, its barcode or catalogue number, its kind, what
+    it was ripped from, its number of discs (one at a time, the most
+    telling first, and the first that parts them is used). And only where
+    the two have a song in common, which two releases of one title do and
+    the discs of one record do not. The larger keeps the name; the other
+    is called what `_names_for` finds.
+    """
+    if len(_places(rows)) == len([track for track in rows if track.track_number]):
+        return 0
+    records = {track.id: _record_of(track) for track in rows}
+    seen = {track.id: _seen(records[track.id]) for track in rows}
+    folder = album_folder_of(rows[0].file_path)
+    in_discs = {track.id: str(Path(track.file_path).parent) != folder for track in rows}
+    mixed = len(set(in_discs.values())) > 1
+
+    for mark in (None, *_RELEASE_MARKS):
+        kinds: dict = defaultdict(list)
+        for track in rows:
+            if mark is None:
+                key = (in_discs[track.id] if mixed else False, seen[track.id].get("track_total"))
+            else:
+                release = seen[track.id].get("release")
+                key = release.get(mark) if isinstance(release, dict) else None
+            kinds[key].append(track)
+        if len(kinds) < 2:
+            continue
+        changed = _part_kinds(list(kinds.values()), records, seen, taken)
+        if changed:
+            return changed
+    return 0
+
+
+def separate_releases_in_folders(db: Session, folders: Iterable[str]) -> int:
+    """Keep apart two releases that lie in one folder under one name (see
+    `_releases_in_one_folder`). Returns how many rows' album changed.
+
+    After `settle_places`: where the files' own numbers give every song a
+    place, or the disc folders do, the songs are one record as its files
+    say, and there is nothing to part.
+    """
+    wanted = {folder for folder in folders if folder}
+    changed = 0
+    for rows in _rows_by_album_folder(db, wanted).values():
+        groups: dict[str, list[Track]] = defaultdict(list)
+        for track in rows:
+            if track.album:
+                groups[spelling_key(track.album)].append(track)
+        taken = set(groups)
+        for group in list(groups.values()):
+            changed += _releases_in_one_folder(group, taken)
+    db.commit()
+    return changed
+
+
 def separate_releases(db: Session, folders: Iterable[str], within: Optional[str] = None) -> int:
     """Keep apart two releases that the tags call by one name. Returns how
-    many rows' album changed.
+    many rows changed.
 
     Where two album folders hold the same album of the same artist and
     both claim the same places (each has a track 1), they are two releases
     and not two halves of one. The folder with more songs keeps the name.
     Each other one takes the name its own folder gives it, when that is a
     different name (a single filed as "Night Drive" whose tag says the
-    album it later appeared on), or the title with its year, when the two
-    are years apart. With neither to go on they stay together, as they
+    album it later appeared on), or the kind of release its own tags say
+    it is ("Night Drive - Single", "Night Drive - EP"), or the title with
+    its year, when the two are years apart, or a name by its size where
+    it has a song in common with the larger, as an album's single has. A
+    second copy of some of the record's files is none of these
+    (`_a_copy_of`). With nothing to go on they stay together, as they
     always were.
+
+    A folder that says it is a later disc of the record ("Night Drive
+    Disc 2", beside "Night Drive") is that disc, whatever its tags count.
+
+    Two releases in one folder are another pass's, once every song has
+    its place: `separate_releases_in_folders`.
     """
     wanted = {folder for folder in folders if folder}
     changed = 0
@@ -980,34 +1981,54 @@ def separate_releases(db: Session, folders: Iterable[str], within: Optional[str]
             if _parts_of_one_record(db, main, folder, album, (main_year, year)):
                 continue
             records = {track.id: _record_of(track) for track in rows}
+            seen = {track.id: _seen(records[track.id]) for track in rows}
+
+            # A later disc, by its folder's own word.
+            discs = {seen[track.id].get("folder_disc") for track in rows}
+            disc = next(iter(discs)) if len(discs) == 1 else None
+            if isinstance(disc, int) and disc > 1 and not any((track.disc_number or 1) == disc for track in by_folder[main]):
+                if all(_is_the_scanners(records[track.id], "disc_number", track.disc_number) for track in rows):
+                    for track in rows:
+                        track.disc_number = disc
+                        _patch_record(track, disc_number=("folder", disc))
+                    changed += len(rows)
+                continue
+
             if not all(_is_the_scanners(records[track.id], "album", track.album) for track in rows):
                 # Someone named these by hand: theirs to keep.
                 continue
-            own = _most(_seen(records[track.id]).get("folder_album") for track in rows)
+            own = _most(seen[track.id].get("folder_album") for track in rows)
             if own and spelling_key(own) not in taken:
-                name = own
-            elif year and main_year and year != main_year:
-                name = f"{album} ({year})"
+                names = [own]
             else:
-                continue
-            if spelling_key(name) in taken:
-                continue
+                both = {**seen, **{track.id: _seen(_record_of(track)) for track in by_folder[main]}}
+                # A second copy of the record's folder, or of part of it,
+                # is no release, whatever it would be called.
+                copy = _a_copy_of(rows, by_folder[main], both)
+                shared = not copy and _share_a_song(by_folder[main], rows)
+                names = [] if copy and not (year and main_year and year != main_year) else _names_for(
+                    album, rows, both, main_year, _mark(by_folder[main], both, "kind"), by_size=shared
+                )
             owner = record_artist(rows[0])
-            elsewhere = [
-                track
-                for track in db.query(Track).filter(Track.album == name).all()
-                if spelling_key(record_artist(track)) == spelling_key(owner)
-                and album_folder_of(track.file_path) != folder
-                and (not within or (track.file_path or "").startswith(within))
-            ]
-            if elsewhere:
-                # That name is another record's already.
+            name = None
+            for candidate in names:
+                if spelling_key(candidate) in taken:
+                    continue
+                elsewhere = [
+                    track
+                    for track in db.query(Track).filter(Track.album == candidate).all()
+                    if spelling_key(record_artist(track)) == spelling_key(owner)
+                    and album_folder_of(track.file_path) != folder
+                    and (not within or (track.file_path or "").startswith(within))
+                ]
+                if not elsewhere:
+                    name = candidate
+                    break
+                # (That name is another record's already.)
+            if not name:
                 continue
             taken.add(spelling_key(name))
-            for track in rows:
-                track.album = name
-                _patch_record(track, album=("release", name))
-                changed += 1
+            changed += _rename_release(rows, name)
     db.commit()
     return changed
 

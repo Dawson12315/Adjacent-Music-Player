@@ -14,7 +14,7 @@ Whatever the container, the ordinary tags come back under one set of names,
 each a list of values in the order the file has them:
 
     title  artist  albumartist  album  genre  tracknumber  discnumber
-    date  originaldate  compilation  musicbrainz_trackid
+    date  originaldate  compilation  musicbrainz_trackid  media
 
 A Vorbis comment keeps every name it has (lower-cased), an MP4 its other
 atoms under their own names, and a Windows Media file hands its attributes
@@ -189,6 +189,7 @@ _ID3_NAMES = {
     "TDRC": "date", "TYER": "year", "TYE": "year",
     "TDOR": "originaldate", "TORY": "originalyear", "TOR": "originalyear",
     "TCMP": "compilation", "TCP": "compilation",
+    "TMED": "media", "TMT": "media",
 }
 _ID3_OTHER = {"UFID", "UFI", "TXXX", "TXX", "USLT", "ULT", "SYLT", "SLT"}
 _ID3_PICTURES = {"APIC", "PIC"}
@@ -1040,6 +1041,13 @@ _MP4_FREEFORM = {
     "musicbrainz track id": "musicbrainz_trackid",
     "musicbrainz album id": "musicbrainz_albumid",
     "musicbrainz release group id": "musicbrainz_releasegroupid",
+    # What says which release a file is from, and who it is by one by one.
+    "musicbrainz album type": "releasetype",
+    "releasetype": "releasetype",
+    "artists": "artists",
+    "media": "media",
+    "barcode": "barcode",
+    "catalognumber": "catalognumber",
 }
 _MP4_LOSSLESS = (b"alac", b"fLaC")
 

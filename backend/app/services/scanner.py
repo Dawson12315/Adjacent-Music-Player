@@ -27,6 +27,9 @@ from app.services.library_grouping import (
     fill_album_covers,
     infer_album_artists,
     separate_releases,
+    separate_releases_in_folders,
+    settle_joined_names,
+    settle_billing,
     settle_places,
     spelling_key,
 )
@@ -40,7 +43,7 @@ from app.services.metadata_normalizer import (
     normalize_title,
 )
 from app.services.musicbrainz_backfill_runner import start_musicbrainz_backfill_background
-from app.services.older_readers import older_album, older_artists, older_credit_reading, older_title
+from app.services.older_readers import older_album, older_artists, older_credit_reading, older_name_disc, older_title
 from app.services.track_flags import note_lyrics_text
 from app.services.track_resolution import (
     folder_consensus,
@@ -250,6 +253,22 @@ def is_untouched(record: dict, field: str, current) -> bool:
     return _same(entry[1], current)
 
 
+_CUT_EDGE = re.compile(r"(?<=[(\[{])\s+|\s+(?=[)\]}])")
+_CUT_EMPTY = re.compile(r"\s*(?:\(\)|\[\]|\{\})")
+
+
+def _left_by_a_cut(shown, read) -> bool:
+    """Whether a title that is not what the files give differs from it only
+    by what an older reader left behind when it took a guest out of a
+    bracket: a space against the bracket's inner edge ("Song (Remix )"),
+    or a bracket with nothing left in it ("Song ( )"). Nobody types
+    those, so it is that reader's doing and no correction to keep."""
+    if not (isinstance(shown, str) and isinstance(read, str)):
+        return False
+    tidied = _CUT_EMPTY.sub("", _CUT_EDGE.sub("", shown))
+    return tidied != shown and _spaced(tidied) == _spaced(read)
+
+
 _FIRST_CREDIT = re.compile(
     r"\s*[;/&,]\s*|\s+(?:feat\.?|ft\.?|featuring|with|x|vs\.?|and)\s+|\s+[\(\[](?:feat|ft)", flags=re.IGNORECASE
 )
@@ -320,7 +339,7 @@ def legacy_record(track, fields: dict, file_path: str) -> dict:
                 pieces |= {_spaced(earlier), _spaced(older_title(earlier))}
             else:
                 listed.add(_spaced(older_album(normalise(raw))))
-            if _spaced(current) in pieces:
+            if _spaced(current) in pieces or (name == "title" and _left_by_a_cut(current, fields.get(name))):
                 record[name] = ["tag", current]
             elif _spaced(current) in listed:
                 note = {"was": [sources.get(name, "none"), fields.get(name)], "from": "older build"}
@@ -371,6 +390,7 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
     sources = fields.get("sources") or {}
     renamed = False
     credits_written = False
+    album_artist_before = track.album_artist
 
     tag_changed = {
         "title": fields.get("raw_title") != track.raw_title,
@@ -393,6 +413,10 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
             noted[name] = ["renamed", current, note]
             continue
         free = is_untouched(record, name, current)
+        if name == "title" and not free and _left_by_a_cut(current, derived):
+            # Held as a correction when the record was first made, and
+            # what an older reader left: it follows the file.
+            free = True
         if mode == "top-up":
             take = False
         elif mode == "changed":
@@ -458,6 +482,16 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
             # A position or a year the row has is not traded for nothing.
             if name != "album_artist" and current and not derived:
                 take = False
+                if (
+                    name == "disc_number"
+                    and (record.get(name) or [None])[0] == "legacy"
+                    and older_name_disc(Path(track.file_path).stem) == current
+                ):
+                    # Except a disc number an older build read off the
+                    # file's name and this one does not (a record called
+                    # "12:12", "12-12" in its files' names, on disc 12):
+                    # nobody typed it, and no file gives it.
+                    take = True
             # Nor is the album artist the grouping pass worked out: that
             # pass decides it again once the walk is over, and a scan that
             # stops before then must not leave the album split.
@@ -486,11 +520,22 @@ def _apply_reading(db, track, stat, metadata: dict, fields: dict, mode: str, lyr
         track.lyrics_checked_at = datetime.utcnow()
 
     seen = dict(fields.get("seen") or {})
-    sung_with = (record.get("_seen") or {}).get("with_guests") if isinstance(record.get("_seen"), dict) else None
+    before = record.get("_seen") if isinstance(record.get("_seen"), dict) else {}
+    sung_with = before.get("with_guests")
     if sung_with and not credits_written:
         # Who the title says the song is sung with was seen to after a
         # scan (`credit_with_guests`), and the credits stand as they were.
         seen["with_guests"] = sung_with
+    if not credits_written:
+        # And so do the names joined into one act's (`keep_acts_whole`).
+        # and the names a word joins, shown as the artists they are
+        # (`part_joined_names`).
+        for note in ("acts", "act_artist", "parted", "parted_artist"):
+            if before.get(note):
+                seen[note] = before[note]
+    for note in ("act_album_artist", "parted_album_artist"):
+        if before.get(note) and track.album_artist == album_artist_before:
+            seen[note] = before[note]
     if seen:
         noted["_seen"] = seen
     else:
@@ -780,7 +825,13 @@ def _established_names(rows) -> dict[str, dict[str, str]]:
     for row in rows:
         if row.raw_album and row.album:
             seen["album"].setdefault(row.raw_album, set()).add(row.album)
-        if row.raw_artist and row.artist:
+        if row.raw_artist and row.artist and not any(
+            note in (row.scan_record or "") for note in ('"act_artist"', '"parted_artist"')
+        ):
+            # Not a name the scanner itself put together from the tag's
+            # ("Hale & Wren", see `keep_acts_whole`) or cut out of it
+            # ("Hale and Wren", see `part_joined_names`): that is decided
+            # again after every scan, for the new file with the others.
             seen["artist"].setdefault(row.raw_artist, set()).add(row.artist)
     return {
         name: {raw: next(iter(values)) for raw, values in found.items() if len(values) == 1}
@@ -1347,8 +1398,18 @@ def scan_directory(
         placed = 0
         covers = 0
         if derived_ids:
+            settled_ids = set(derived_ids)
             try:
-                respelled = adopt_spellings(db, derived_ids)
+                # Before the spellings: a name joined here is spelled as
+                # the library spells it like any other.
+                # ("Hale & Wren" is one act where neither is named apart;
+                # "Hale and Wren" is two artists where one of them is.)
+                settled_ids |= settle_joined_names(db)["ids"]
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not tell one act's name from two artists after the scan")
+            try:
+                respelled = adopt_spellings(db, settled_ids)
             except Exception:  # noqa: BLE001
                 db.rollback()
                 logger.exception("Could not settle spellings after the scan")
@@ -1357,6 +1418,11 @@ def scan_directory(
             except Exception:  # noqa: BLE001
                 db.rollback()
                 logger.exception("Could not credit who the titles say songs are sung with")
+            try:
+                settle_billing(db, settled_ids)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not settle who is billed on the songs after the scan")
         if touched_folders:
             try:
                 regrouped = infer_album_artists(db, touched_folders)
@@ -1373,6 +1439,18 @@ def scan_directory(
             except Exception:  # noqa: BLE001
                 db.rollback()
                 logger.exception("Could not settle track numbers after the scan")
+            try:
+                # Once every song has the place its files give it: what
+                # still shares one is two releases under one name.
+                parted_here = separate_releases_in_folders(db, touched_folders)
+                separated += parted_here
+                if parted_here:
+                    # A release parted from the record it lay with has its
+                    # own order to settle (a single tagged by its sides).
+                    placed += settle_places(db, touched_folders)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("Could not tell the releases in one folder apart after the scan")
             try:
                 covers = fill_album_covers(db, touched_folders)
             except Exception:  # noqa: BLE001

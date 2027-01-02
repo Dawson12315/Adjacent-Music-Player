@@ -321,6 +321,37 @@ listed on each one's page.
   (see [What it cannot do yet](#what-it-cannot-do-yet)) or has the shape
   of one: `Hale & Wren, Ada Vale` is Hale & Wren's song with Ada Vale on
   it, not a song by Hale.
+- **One act, or two artists.** `Hale & Wren` may be a duo, or Hale and
+  Wren on a song together, and nothing in a file says which. Read alone it
+  is two: the song is Hale's and Wren is credited. Your library settles it
+  after every scan. Where neither Hale nor Wren is credited on any song
+  that does not say "Hale & Wren", and that name is the artist of more
+  than one song, it is one act: its songs, its credit on other people's
+  songs and its records go under `Hale & Wren`. The day a song of Wren's
+  own arrives, the two are parted again. The versions of one song (`Salt`,
+  `Salt (Remix)`) count as one song. The end of a longer list (`Ada Vale,
+  Hale & Wren`) counts for nothing by itself, and is read as the act once
+  the act has songs of its own. A longer name (`Hale, Wren & Finch`) is one
+  act where it is the whole artist of every song that writes it, and of
+  more than one. One song is enough where the second name is a band's
+  behind its leader's (`Hale & The Wrens`, `Hale & Los Wrens`) and neither
+  is named anywhere else: two people who made one song are not called
+  that. A song that spells the join out (`Hale and Wren`) is the same act.
+  A name you typed, and one MusicBrainz filled in, is left alone.
+- **The artists a file lists one by one.** Some taggers (Picard and the
+  music managers built on it) write a second tag beside the artist line:
+  the song's artists, each as a value of its own. Where a file has that
+  list and it names the same people as the artist line, the line is cut
+  as the list cuts it: `Hale & Wren` given as one value is one act,
+  whatever else the library has, on that song and on the library's other
+  songs by them; an artist line run together (`Marlow Finchfeat.Ada Vale`)
+  is read; and a name the list has and the line leaves out is credited as
+  a guest. A list of one value, and one that names other people than the
+  artist line, says nothing.
+- **A name drawn with slashes.** A slash between two names parts them
+  (`Marlow Finch/Ada Vale`). A slash written tight against a backslash or
+  an upright stroke is part of a letter someone drew (`/\` for an A,
+  `/\/` for an N), and the name stays whole.
 - **A guest named in the title.** `Salt (feat. Ada Vale)`, `Salt [ft. Ada
   Vale]`, `Salt featuring Ada Vale`, `Salt Feat Ada Vale - Live`: the words
   come off the title and Ada Vale is credited after the song's artist. A
@@ -340,14 +371,30 @@ listed on each one's page.
   someone the library credits on another song too (one name of several is
   enough), or where it says `duet with`. The title keeps its words either
   way. A song that arrives before the artist it is sung with gains the
-  credit on the scan that brings them.
-- **An artist joined to another on their own record.** `Marlow Finch with
-  Ada Vale`, `Marlow Finch and Ada Vale`, `Marlow Finch x Ada Vale`, `Marlow
-  Finch vs. Ada Vale` may be one act's name or two acts. On a record whose
-  album-artist tag says it is Marlow Finch's, it is two: the song is
-  Marlow Finch's and Ada Vale is a guest on it. Anywhere else the name is
-  left as it is written, because `Gorse and the Whinchats` is a band.
-  `Marlow Finch duet with Ada Vale` is two wherever it stands.
+  credit on the scan that brings them. The same goes for the word in
+  Spanish and Italian (`con`), French (`avec`), German (`mit`) and
+  Portuguese (`com`, and `part.`): `Sal (con Ada Vale)` is a credit where
+  the library has Ada Vale, and `Calma (Con Calma)` is a title.
+- **Names joined by a word.** `Marlow Finch and Ada Vale`, `Marlow Finch
+  with Ada Vale`, `Marlow Finch x Ada Vale`, `Marlow Finch vs. Ada Vale`
+  (and `y`, `e`, `et`, `und`, `con`, `avec`, `mit`, `com`, `+`, `meets`)
+  may be two artists or one act's name, and nothing in the words says
+  which: `Gorse and the Whinchats` is a band. A file read alone keeps the
+  name whole, except on a record whose album-artist tag says it is Marlow
+  Finch's, where Ada Vale is a guest on it. Your library settles the rest
+  after every scan. Where it credits Marlow Finch, or Ada Vale, on some
+  other song, the name joins two artists: the song is Marlow Finch's, Ada
+  Vale is billed beside them, and a record filed under the whole line is
+  filed under Marlow Finch. Where it has neither anywhere else, the name
+  stays as it is written. A band's name behind an "and" (`Ada Vale and The
+  Low Tide`) stays with its leader's whatever else of the leader's the
+  library has, and is parted only where the library credits that band by
+  itself. An act Adjacent keeps whole by name with an `&` is kept whole
+  with another language's "and" too. Decided again after every scan: the
+  name is put back whole if
+  the song that showed them apart leaves the library. A name you typed,
+  and one MusicBrainz filled in, is left alone. `Marlow Finch duet with
+  Ada Vale` is two wherever it stands.
 - **The same artist once.** A guest the artist tag already names is not
   added again from the title, and a song whose tag names one artist in two
   spellings credits them once.
@@ -355,20 +402,33 @@ listed on each one's page.
   of the library's songs use for that artist ([Spelling](#albums)), so they
   are listed once.
 
-**The Artists list** shows the artists who have a song of their own: a name
-that is some song's artist, or the artist of the record a song is on.
-Someone who is only ever a guest on other people's songs is credited under
-each of those songs, and their name there opens a page of them, but they
-are not a line in the list: a library of 50,000 songs names some 2,500
-guests, most of them once. (For a client that wants everyone, the list
-endpoints take `guests=true`.)
+**The Artists list** shows the artists your library has songs and records
+by: a name that is some song's artist, the artist of the record a song is
+on, or someone billed beside the artist on most of a record (`Marlow Finch
+& Ada Vale` on every song of an album makes the album Ada Vale's too, and
+only one of them can be the name it is filed under). A single has no
+"most of the record": it is both artists' where its own album-artist tag
+names both, or where it carries no such tag and the artist line is all
+that says whose song it is. Where that tag names Marlow Finch alone, Ada
+Vale is a guest on his single, however the artist line is punctuated.
+Someone who is only ever a guest on other people's songs is credited
+under each of those songs, and their name there opens a page of them, but
+they are not a line in the list. That goes for a guest named with `feat.`,
+and for someone named second in the artist tag of one song on somebody
+else's record, which is how many taggers write a guest (`Marlow Finch; Ada
+Vale`). A library of 50,000 songs names some 2,500 such people, most of
+them once. (For a client that wants everyone, the list endpoints take
+`guests=true`.)
 
 **Songs already in your library.** Versions before 31 December 2026 took
 the guest's name off the title and kept it nowhere. The first start after
 the update puts those names back as credits. It reads them from the title
 tags Adjacent already holds, so no file is opened and it takes a second or
 two; it runs once. A credit you take off a song by hand afterwards is not
-put back.
+put back. The first start after the 1 January 2027 update does the same
+for the acts an `&` joins, for the names a word joins, and for who is
+billed on each song: once, from what Adjacent already holds, in a few
+seconds.
 
 ## Albums
 
@@ -391,9 +451,40 @@ put back.
   it led to, or a 1998 record and its 2011 remake under one title, would be
   one album with two songs in every place. Where two folders hold the same
   album and both claim the same places, the smaller one takes the name its
-  own folder gives it (`Night Ferry`), or the title with its year (`Open
-  Water (2011)`). With neither to go on, and for the parts of a record
-  that lie inside its own folder, they stay one album.
+  own folder gives it (`Night Ferry`), or what its own tags say it is
+  where they say (`Night Drive - Single`, `Night Drive - EP`, from a
+  release-type tag), or the title with its year (`Open Water (2011)`),
+  or, where the two have a song in common as an album and its single do,
+  a name by its size: `Night Drive - Single` for up to three songs, `Night
+  Drive - EP` for up to six, `Night Drive (8 songs)` beyond, and always
+  the count for one its tags call an album. With none of that to go on,
+  and for the parts of a record that lie inside its own folder, they stay
+  one album. So does a second copy of a record's files (`Night Drive
+  copy`, `Night Drive 2`): the same songs at the same places are a copy
+  and no release of their own where they are the whole record over again,
+  or where their tags say nothing else of the release than the record's
+  do. A shorter edition says something else: another number of songs or
+  of discs, another barcode or catalogue number, another kind of release,
+  another thing it was ripped from. It is a record of its own.
+- **Two releases in one folder.** A music manager files what it downloads
+  by the album its tags name, so an album's folder can end up holding its
+  single too: two songs at track 1, two at track 2, and files named by the
+  same rule. The tags part them. Each file says how many songs its release
+  has (`1/11` beside `1/3`), or some lie in the record's disc folders and
+  some loose beside those; and where those say nothing, what else the
+  tags say of the release does: its MusicBrainz release, its barcode or
+  catalogue number, its kind (`Single` beside `Album`), what it was
+  ripped from, its number of discs. Where two such sets still claim the
+  same places after the files' names and the disc folders have been
+  heard, and they have a song in common, the smaller is shown as a record
+  of its own, named as above, and takes its order from its files' names
+  where its tags give two songs one place (a twelve-inch numbered by its
+  sides). With no song in common they are the parts of one record and
+  stay one. These tags are read when the file is: songs imported before
+  1 January 2027 get this from *Read every file again*.
+- **A second disc in a folder beside the first.** `Night Drive Disc 2`
+  next to `Night Drive`, with tags that say disc 1: the folder's word is
+  taken, and the two are one album with two discs.
 - **A place for every song.** Where the tags of a record's files put two
   songs in one place, the numbers in the files' names are used instead,
   when those give every song a place of its own. Where a record's discs
@@ -500,6 +591,15 @@ folder watcher.
 A name you corrected in Adjacent stays until you edit that tag in the file
 itself; then the file's newer word wins.
 
+A track number, a disc number or a year a song already has is not traded
+for nothing at a re-read, since it may be one you set. One exception: a
+disc number that a version before 27 December 2026 read off the file's
+name, where today's reading finds none. Those versions took two numbers
+joined by a dash as a disc and a track wherever they stood, so a record
+called `12:12`, written `12-12` in its files' names, had every song on
+disc 12. *Read every file again* clears exactly those: a number that the
+old reading of that file's name gives, and that no tag carries.
+
 ### Names kept from an older version
 
 Versions before 27 December 2026 carried a list of artists and albums that
@@ -533,6 +633,18 @@ named beside another in the artist tag kept whole (`Hale & Wren, Ada
 Vale`), and a title whose credit is written without its dot (`Salt Feat
 Ada Vale`) losing those words. A re-read never has to be run for the first
 group, and changes nothing in it.
+
+What the 1 January 2027 update brings, and when. At the first start: the
+acts an `&` joins shown under their whole name ([One act, or two
+artists](#who-is-on-a-song)), the credits `con`, `avec`, `mit` and `com`
+mark in a title, and an Artists list that also shows whoever is billed
+through a record beside its artist. With **Read every file again**: an album and its single in one
+folder shown as two records, a second disc in a folder beside the first
+joined to its album ([Albums](#albums)), a name drawn with slashes
+read as one name, and a title an older version left with a space or an
+empty bracket where it took a guest out (`Salt (Dusk Remix )`, `Salt ( )`)
+tidied to what the file gives. That last one is told from a title you
+typed by its shape alone: nothing else differs from the file's own title.
 
 Two other things those versions did are simply put right by **Read every
 file again**, because nobody chose them: `(Instrumental)`, `(A Capella)` and
@@ -642,34 +754,58 @@ discs ripped without names, the MusicBrainz switch above.
   way round is possible too, and rare: `Letters (With Love)` credits an
   artist called Love if the library has one. Take the credit off the song
   in Adjacent and it stays off.
-- **A collaboration credited to both on a record of its own** (`Marlow
-  Finch with Ada Vale`, album artist the same) is listed as one name, as
-  the tags give it: nothing in them says whether it is a band or two
-  people.
-- **An act whose name joins two names with `&`** (`Hale & Wren`, `Hollis
-  Vane & the Night Herons`) is read as two names, because most tags that
-  look like that are two artists on one song. It is kept whole only when
-  it is one of about 150 well-known acts Adjacent knows by name, or says
-  `& His`, `& Her`, `& Their`. The songs stay together under the first
-  name, with the second credited. Joined by the word "and", the name is
-  kept whole. This list of acts is the one place the scanner goes by names
-  it was given and not by what your files and library show.
+- **Two artists joined by a word, when the library has neither of them
+  anywhere else** (`Marlow Finch with Ada Vale`, `Marlow Finch x Ada
+  Vale`) are listed as one name, as the tags give it: nothing says
+  whether it is a band or two people. They are parted on the scan that
+  brings a song by either ([Names joined by a
+  word](#who-is-on-a-song)).
+- **An act whose name holds "and" or "with", one of whose words is also
+  somebody else in the library.** `Wisp and Yarrow` is one duo; if the
+  library also credits an artist called Yarrow, the name is read as Wisp
+  and Yarrow on a song together, which is what it would be for two
+  soloists. Type the artist on those songs in Adjacent: a name you typed
+  is never cut.
+- **An act whose name joins two names with `&`, when the library cannot
+  show it is one.** `Hale & Wren` becomes one act when neither name is
+  credited anywhere without the other and the pair has more than one song
+  ([One act, or two artists](#who-is-on-a-song)), or when a file's own
+  list of artists gives it as one. That leaves three cases read as two
+  artists, the song under the first name and the second credited: a
+  leader who also has songs of their own (`Hollis Vane & the Night
+  Herons`, beside records by Hollis Vane alone); a duo with one song in
+  the library, which looks the same as two people who made one song
+  (unless the second name is a band's, `& The …`); and a duo that is only
+  ever written at the end of a longer list (`Ada Vale, Hale & Wren`).
+  About 150 well-known acts are kept whole by name whatever the library
+  shows, and so is anything that says `& His`, `& Her`, `& Their`. That
+  list is the one place the scanner goes by names it was given.
+- **Two people with two songs together and nothing else in the library**
+  (`Marlow Finch & Ada Vale` on a single and its B-side, neither of them
+  anywhere else) are shown as one act of that name, as the tag writes it.
+  They are parted on the scan that brings a song by either alone.
 - **A title with the word `Feat` or `Ft` in it** (`Back To Ft Worth`, `A
   Feat Worth Singing`) is read as a credit: the title ends before the word
   and what follows is taken for a guest. "Feat of" and a length (`6 ft
   under`) are known for what they are, and nothing more is. Type the
   title in Adjacent: a title you typed is kept.
-- **A credit in another language** (`Salt (con Ada Vale)`, `Ada Vale y Ori
-  Penn`) is not read as one: the words that mark a guest are the English
-  ones and the abbreviations tags use everywhere (`feat.`, `ft.`).
+- **A guest marked by a word Adjacent does not read.** `con`, `avec`,
+  `mit` and `com` in a title's bracket are read ([Sung
+  with](#who-is-on-a-song)), and so are the words that join two names in
+  an artist line ([Names joined by a word](#who-is-on-a-song)); a guest
+  marked by any other word than `feat.`, `ft.`, `featuring` and those is
+  not.
 - **A guest with an "and" in its name, on a first import.** Whether such a
   name is one act is asked of the library, and on a first import the
   library is what has been read so far: a song read before that act's own
   songs credits its two halves. *Read every file again* settles it.
-- **An artist who is only ever named second.** Two artists who share a
-  single (`Marlow Finch & Ada Vale`), when Ada Vale has no song or record
-  of her own in the library: the song is Marlow Finch's, she is credited
-  on it, and she is not in the Artists list.
+- **An artist who is only ever named second, on singles their own tags
+  file under the first artist alone.** `Marlow Finch & Ada Vale` as the
+  artist of a single whose album-artist tag says `Marlow Finch`: she is
+  credited on it and is not in the Artists list, as a guest is not. Some
+  shops tag a single two artists made together exactly that way, and
+  nothing in the file tells the two apart. Where the tag names both, or
+  there is none, she is listed.
 - **Two artists whose names differ only in dots, spaces or a `$`**
   (`M.O.T.H.` and `Moth`) are taken for one, and shown under the spelling
   more of the library's songs use. Type the name you want on the songs of
@@ -705,10 +841,22 @@ discs ripped without names, the MusicBrainz switch above.
   stays in the title.
 - **Two songs that both claim one place, with nothing to part them.** Two
   copies of a song in one folder, two different songs whose tags and names
-  give the same number, a song lying loose in a record's folder beside its
-  disc folders, or two editions in folders of the same name and year: both
-  stay where their tags put them. Give one of them its own number, or its
-  own album name.
+  give the same number, or two editions in one folder whose tags count the
+  same number of songs: both stay where their tags put them. Give one of
+  them its own number, or its own album name. An album and its single in
+  one folder are parted by the number of songs each one's tags count
+  ([Two releases in one folder](#albums)); where no file says how many
+  songs its release has, and none lies in a disc folder, they are not.
+  Nor are they where the tags say nothing of the release either (no
+  kind, barcode, source or disc count). And a short release that is, song
+  for song and place for place, the first disc of a longer edition of the
+  same name is a record of its own only where its tags say something else
+  of the release than the longer one's do; tagged alike, or not at all,
+  it is read as a second copy of those files, and stays with it.
+- **A record's second disc in the same folder as the first, with no disc
+  in any tag** and files numbered from 1 again: the songs share places,
+  and nothing says which disc comes first. Put each disc in a folder
+  (`CD 1`, `CD 2`), or number the files through.
 - **A song or two picked out of a compilation** and tagged "Various
   Artists" stay there: one song, or tracks 7 and 23 by the same artist, do
   not show that the whole record was theirs. A record is filed under its

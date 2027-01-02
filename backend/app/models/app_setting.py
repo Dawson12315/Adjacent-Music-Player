@@ -20,6 +20,10 @@ class AppSetting(Base):
     # Set once the songs already in the library were given the guests
     # their titles name (31 Dec 2026; see db_migrations.credit_guests_once).
     title_guests_credited = Column(Boolean, nullable=True)
+    # Set once the songs already in the library were looked over for the
+    # names that are one act's ("Hale & Wren") and for who is billed on
+    # each (1 Jan 2027; see db_migrations.settle_credits_once).
+    credits_settled = Column(Boolean, nullable=True)
     # Watch the music folder and import new files as they land (2 Nov 2026).
     # NOT NULL with a server default, so installs from before it gain the
     # column at boot without a rewrite.

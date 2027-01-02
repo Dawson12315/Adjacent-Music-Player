@@ -41,6 +41,23 @@ _COMPILATION_KEYS = ("compilation",)
 # name "track id". A file that carries it needs no search to be identified.
 _RECORDING_ID_KEYS = ("musicbrainz_trackid",)
 
+# Who a song is by, one by one, where a tagger wrote that beside the one
+# line a player shows (Picard's ARTISTS next to ARTIST).
+_ARTIST_LIST_KEYS = ("artists", "txxx:artists")
+# What says which release a file is from. Two files of one release carry
+# the same; an album and the single filed beside it do not.
+_RELEASE_ID_KEYS = ("musicbrainz_albumid", "txxx:musicbrainz album id")
+_RELEASE_CODE_KEYS = (
+    "barcode", "upc", "txxx:barcode", "txxx:upc",
+    "catalognumber", "catalog", "catalog #", "txxx:catalognumber", "txxx:catalog", "txxx:catalog #",
+)
+_RELEASE_TYPE_KEYS = (
+    "releasetype", "musicbrainz_albumtype", "release type", "mediatype",
+    "txxx:musicbrainz album type", "txxx:releasetype", "txxx:release type", "txxx:mediatype",
+)
+_MEDIA_KEYS = ("media", "txxx:media", "sourcemedia", "txxx:sourcemedia")
+_DISC_TOTAL_KEYS = ("disctotal", "totaldiscs")
+
 # What separates the values of a multi-valued tag when they are joined into
 # one string. The artist splitter treats ";" as a hard separator.
 MULTI_VALUE_JOINER = "; "
@@ -263,6 +280,95 @@ def _position(tags, keys) -> int | None:
     return None
 
 
+# How many songs a release has, where a tag of its own says so.
+_TRACK_TOTAL_KEYS = ("tracktotal", "totaltracks")
+
+
+def _track_total(tags) -> int | None:
+    """How many songs the tags say the file's release has: the second
+    half of "7/12", or a tag of its own. It tells two releases apart that
+    share a name and a folder (an album's eleven, its single's three)."""
+    for key in _TRACK_KEYS:
+        text = str(_first_value(_raw_value(tags, key)) or "")
+        if "/" in text:
+            total = parse_position(text.split("/", 1)[1])
+            if total:
+                return total
+    return _position(tags, _TRACK_TOTAL_KEYS)
+
+
+def _disc_total(tags) -> int | None:
+    """How many discs the tags say the file's release has: the second half
+    of "1/2", or a tag of its own."""
+    for key in _DISC_KEYS:
+        text = str(_first_value(_raw_value(tags, key)) or "")
+        if "/" in text:
+            total = parse_position(text.split("/", 1)[1])
+            if total:
+                return total
+    return _position(tags, _DISC_TOTAL_KEYS)
+
+
+# The words a release-type tag says a release's kind with, as taggers write
+# them: MusicBrainz's "single", "ep", "album"; a shop's "Maxi-Single"; the
+# "CDS" and "CDM" (a CD single, a CD maxi) of a ripper's media tag.
+_KIND_WORDS = (
+    ("single", {"single", "singles", "maxi", "maxisingle", "cds", "cdm"}),
+    ("ep", {"ep", "epmini", "mini", "minialbum", "minilp"}),
+    ("album", {"album", "lp"}),
+)
+
+
+def release_kind(values) -> str | None:
+    """"single", "ep" or "album" where a tag's values say which of them a
+    release is ("Single", "Maxi-Single", "EP", "album; compilation"); None
+    for a value that says something else ("Retail", "Deluxe Edition")."""
+    values = [str(value) for value in values if str(value).strip()]
+    if len(values) > 1 and all(len(value.strip()) == 1 for value in values):
+        # "E", "P": a value a tagger cut into its letters.
+        values = ["".join(value.strip() for value in values)]
+    words: set[str] = set()
+    for value in values:
+        words |= set(re.findall(r"[a-z0-9]+", value.casefold()))
+        # ("Maxi-Single" and "Mini Album" are one word each.)
+        words.add("".join(char for char in value.casefold() if char.isalnum()))
+    for kind, known in _KIND_WORDS:
+        if words & known:
+            return kind
+    return None
+
+
+def _marked(text: str | None) -> str | None:
+    """A tag value as two copies of it compare: its letters and digits,
+    whatever the capitals, the spacing and the dashes."""
+    folded = "".join(char for char in (text or "").casefold() if char.isalnum())
+    return folded or None
+
+
+def _release(tags, repair: bool = False) -> dict:
+    """What the tags say of the release a file is from, beyond its name:
+    its id or its code (a MusicBrainz release, a barcode, a catalogue
+    number), what it was ripped from, how many discs it has, and what
+    kind of release it is. Only what the file carries."""
+    found: dict = {}
+    release_id = _first(tags, _RELEASE_ID_KEYS)
+    if release_id and _MBID.match(release_id):
+        found["id"] = release_id.lower()
+    code = _marked(_first(tags, _RELEASE_CODE_KEYS, repair))
+    if code:
+        found["code"] = code[:48]
+    media = _marked(_first(tags, _MEDIA_KEYS, repair))
+    if media:
+        found["media"] = media[:48]
+    discs = _disc_total(tags)
+    if discs:
+        found["discs"] = discs
+    kind = release_kind(_values(tags, _RELEASE_TYPE_KEYS, repair)) or release_kind(_values(tags, _MEDIA_KEYS, repair))
+    if kind:
+        found["kind"] = kind
+    return found
+
+
 # A place on one side of a record, the way vinyl and tape are tagged:
 # "A1", "b02", "C-3", and a single's "A" and "B" (or "AA").
 _SIDE_PLACE = re.compile(r"^([A-Za-z])\1?[\s._-]?(\d{1,2})?$")
@@ -422,6 +528,12 @@ _ASF_NAMES = {
     "wm/originalreleaseyear": "originaldate",
     "wm/iscompilation": "compilation",
     "musicbrainz/track id": "musicbrainz_trackid",
+    "musicbrainz/album id": "musicbrainz_albumid",
+    "musicbrainz/album type": "releasetype",
+    "wm/artists": "artists",
+    "wm/barcode": "barcode",
+    "wm/catalogno": "catalognumber",
+    "wm/media": "media",
 }
 
 
@@ -494,6 +606,9 @@ def extract_track_metadata(file_path: str) -> dict:
 
     `artists` is the artist tag's values one by one when the file carries
     several (so a value with an ampersand in it is known to be one act),
+    `artist_list` the same from a tag that exists to say it (ARTISTS, beside
+    an ARTIST written as one line), `release` what the tags say of the
+    release the file is from (see `_release`),
     `year` the release year, `compilation` the flag iTunes and others set on
     a various-artists record, and `musicbrainz_recording_id` the id a tagger
     such as Picard wrote into the file.
@@ -531,6 +646,9 @@ def extract_track_metadata(file_path: str) -> dict:
     disc_number = _position(tags, _DISC_KEYS)
 
     compilation = _flag(tags, _COMPILATION_KEYS)
+    # Several values, each one act. (One value says nothing the artist
+    # tag does not: it is as often a line of names as one name.)
+    artist_list = _unique(_values(tags, _ARTIST_LIST_KEYS, repair))
 
     recording_id = _first(tags, _RECORDING_ID_KEYS)
     if recording_id and not _MBID.match(recording_id):
@@ -540,6 +658,8 @@ def extract_track_metadata(file_path: str) -> dict:
         "title": title,
         "artist": artist,
         "artists": artist_values if len(artist_values) > 1 else None,
+        "artist_list": artist_list if len(artist_list) > 1 else None,
+        "release": _release(tags, repair),
         "album_artist": album_artist,
         "album": album,
         "genre": genre,
@@ -549,6 +669,7 @@ def extract_track_metadata(file_path: str) -> dict:
         "raw_genre": genre,
         "track_number": track_number,
         "track_side": track_side,
+        "track_total": _track_total(tags),
         "disc_number": disc_number,
         "year": _year(tags),
         "compilation": compilation,

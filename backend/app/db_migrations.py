@@ -256,6 +256,69 @@ def turn_playlists_newest_first():
         db.close()
 
 
+def settle_credits_once():
+    """Look the songs already in the library over for what every scan
+    settles from 1 Jan 2027 on, without a file being opened.
+
+    Which names joined by "&" are one act's ("Hale & Wren", where neither
+    is named anywhere without the other) and which are two artists on one
+    song: decided from the whole library (`library_grouping.keep_acts_whole`).
+    Which names joined by a word ("Hale and Wren", "Hale x Wren") are two
+    artists, because the library has one of them apart
+    (`part_joined_names`). Who a title says a song is sung with, in the languages read since
+    then ("con", "avec", "mit", "com": `credit_with_guests`). And how each
+    song bills who is on it (`settle_billing`): the Artists list shows
+    whoever a song or a record is theirs to, and leaves out the guests.
+    Runs once per install, remembered in app_settings.credits_settled;
+    every scan after it does the same.
+    """
+    from app.db import SessionLocal
+    from app.models.app_setting import AppSetting
+    from app.services.library_grouping import (
+        adopt_spellings,
+        credit_with_guests,
+        settle_billing,
+        settle_joined_names,
+    )
+
+    tables = set(inspect(engine).get_table_names())
+    if not {"tracks", "track_artists", "app_settings"} <= tables:
+        return
+    db = SessionLocal()
+    try:
+        settings = db.query(AppSetting).order_by(AppSetting.id.asc()).first()
+        if settings is None:
+            settings = AppSetting()
+            db.add(settings)
+            db.flush()
+        if settings.credits_settled:
+            return
+        names = settle_joined_names(db)
+        # The names that wrote are spelled as the library spells them,
+        # like any name a scan reads.
+        adopt_spellings(db, names["ids"])
+        # Who titles say songs are sung with, in the languages added with
+        # this: the same pass every scan runs.
+        sung_with = credit_with_guests(db)
+        billed = settle_billing(db)
+        settings.credits_settled = True
+        db.commit()
+        if names["joined"] or names["parted"] or sung_with["credits"] or billed:
+            logger.info(
+                "Joined the names of %s songs into the acts they are, parted %s names into the artists they join, "
+                "credited %s artists songs are sung with, and settled who is billed on %s credits",
+                names["joined"],
+                names["parted"],
+                sung_with["credits"],
+                billed,
+            )
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("Could not settle the library's credits; will try at the next boot", exc_info=True)
+    finally:
+        db.close()
+
+
 def credit_guests_once():
     """Give the songs already in the library the guests their titles name.
 

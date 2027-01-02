@@ -14,6 +14,7 @@ from app.config import settings
 from app.db import Base, engine
 from app.db_migrations import (
     credit_guests_once,
+    settle_credits_once,
     dedupe_playlist_tracks,
     run_simple_migrations,
     sync_model_columns,
@@ -316,6 +317,7 @@ def on_startup():
     sync_model_indexes()
     turn_playlists_newest_first()
     credit_guests_once()
+    settle_credits_once()
     retire_previous_enrichment()
     _clear_ended_sessions()
 

@@ -16,6 +16,11 @@ And builds before 31 Dec 2026 read a guest's credit in a title less well:
 "Song Feat X" kept its credit, and "Song feat. X - Live" lost its "- Live"
 with the guest.
 
+And builds before 27 Dec 2026 read two numbers joined by a dash or a dot
+as a disc and a track wherever in a file's name they stood, so a record
+called "12:12", written "12-12" in its files' names, had every song on
+disc 12.
+
 Nothing here is applied to a file that is read today. It is only asked,
 of a row from before scan records were kept, whether the name the row
 shows is what such a build would have made of the file's tag
@@ -226,3 +231,38 @@ def older_album(read: Optional[str]) -> Optional[str]:
     today, or None when the list did not name it."""
     listed = _ALBUM_NAMES.get(_spaced(read))
     return listed if listed and listed != _spaced(read) else None
+
+
+# A track number as a part of a file's name, as those builds read it: "7",
+# "07", and "1-07" or "2.07" for a disc and a track.
+_OLD_NUMBER_PART = re.compile(r"^(?:(\d{1,2})[-.])?(\d{1,3})\.?$")
+_OLD_NUMBERED_STEM = re.compile(r"^(?:(\d{1,2})[-.])?(\d{1,3})(?:\.\s*|\)\s*|[-_]+\s*|\s+-\s+|\s+)\S.*$")
+
+
+def older_name_disc(stem: str) -> Optional[int]:
+    """The disc number a build before 27 Dec 2026 read off a file's name;
+    None where it read none.
+
+    The first part of the name (between " - ") that is a number, or two
+    joined by a dash or a dot, was the track, and the first of the two
+    the disc: "Marlow Finch - 2-07 - Salt", and just as readily "Marlow
+    Finch - 12-12 - 01 - Salt" for a record called "12:12".
+    """
+    stem = (stem or "").strip()
+    parts = [part.strip() for part in stem.split(" - ") if part.strip()]
+    if len(parts) >= 2:
+        for index, part in enumerate(parts):
+            match = _OLD_NUMBER_PART.match(part)
+            if not match:
+                continue
+            disc_text, number_text = match.groups()
+            if index == 0 and len(number_text) == 3 and not number_text.startswith("0"):
+                continue
+            if not parts[index + 1 :]:
+                continue
+            return int(disc_text) if disc_text and int(disc_text) > 0 else None
+        return None
+    numbered = _OLD_NUMBERED_STEM.match(stem)
+    if numbered and numbered.group(1) and int(numbered.group(1)) > 0:
+        return int(numbered.group(1))
+    return None

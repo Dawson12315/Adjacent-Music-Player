@@ -540,6 +540,50 @@ def test_a_reread_adds_a_guest_beside_an_artist_someone_typed(tmp_path, monkeypa
     assert row["credits"] == ["Araminta Fell-Okonkwo", "Piers Gallowglass"]
 
 
+def test_a_bracket_an_earlier_build_cut_a_guest_out_of_is_tidied(tmp_path, monkeypatch, db_session_factory):
+    import json
+
+    from app.models.track import Track
+
+    library = tmp_path / "library"
+    album = library / "Perpetua Lindqvist" / "Holm Sound (2015)"
+    inside = _put(album / "01 - Skerry.flac", T(title="Skerry (Dusk Remix feat. Ozias Thornbury)", artist="Perpetua Lindqvist", album="Holm Sound", track=1))
+    alone = _put(album / "02 - Voe.flac", T(title="Voe (feat. Ozias Thornbury)", artist="Perpetua Lindqvist", album="Holm Sound", track=2))
+    typed = _put(album / "03 - Geo.flac", T(title="Geo (Dusk Remix feat. Ozias Thornbury)", artist="Perpetua Lindqvist", album="Holm Sound", track=3))
+    # As an earlier build left them: the guest gone, the space before it
+    # and the bracket around it still there.
+    _old_row(db_session_factory, inside, "Skerry (Dusk Remix )", "Perpetua Lindqvist", "Holm Sound", 1, raw=("Skerry (Dusk Remix feat. Ozias Thornbury)", "Perpetua Lindqvist", "Holm Sound"))
+    _old_row(db_session_factory, alone, "Voe ( )", "Perpetua Lindqvist", "Holm Sound", 2, raw=("Voe (feat. Ozias Thornbury)", "Perpetua Lindqvist", "Holm Sound"))
+    # And one someone retitled by hand, odd spacing and all.
+    _old_row(db_session_factory, typed, "Geo (The Long One )", "Perpetua Lindqvist", "Holm Sound", 3, raw=("Geo (Dusk Remix feat. Ozias Thornbury)", "Perpetua Lindqvist", "Holm Sound"))
+
+    # The update renames nothing.
+    _scan(library, monkeypatch)
+    rows = _rows(db_session_factory, library)
+    assert sorted(row["title"] for row in rows.values()) == ["Geo (The Long One )", "Skerry (Dusk Remix )", "Voe ( )"]
+    # And knows which of them are the earlier build's doing.
+    assert sorted(row["record"]["title"][0] for row in rows.values()) == ["edit", "tag", "tag"]
+
+    # A library whose record was made by the build before this one holds
+    # such a title as a correction: the re-read tidies it all the same.
+    db = db_session_factory()
+    try:
+        for track in db.query(Track).filter(Track.file_path.in_([str(inside), str(alone)])):
+            record = json.loads(track.scan_record)
+            record["title"] = ["edit", None]
+            track.scan_record = json.dumps(record)
+        db.commit()
+    finally:
+        db.close()
+
+    _scan(library, monkeypatch, reread=True)
+    rows = _rows(db_session_factory, library)
+    assert sorted(row["title"] for row in rows.values()) == ["Geo (The Long One )", "Skerry (Dusk Remix)", "Voe"]
+    assert {tuple(row["credits"]) for row in rows.values()} == {("Perpetua Lindqvist", "Ozias Thornbury")}
+    _scan(library, monkeypatch, reread=True)
+    assert _rows(db_session_factory, library) == rows
+
+
 def test_a_title_an_earlier_build_read_differently_follows_the_file(tmp_path, monkeypatch, db_session_factory):
     library = tmp_path / "library"
     album = library / "Ludovic Hargreave" / "Overfalls (2012)"
@@ -620,8 +664,10 @@ def test_a_name_that_joins_two_is_left_whole_where_nothing_says_whose_record_it_
     # No album artist at all.
     loose = library / "Peregrine Aske with Lettice Vaudrey" / "Saltways (2012)"
     _put(loose / "01 - Brine.flac", T(title="Brine", artist="Peregrine Aske with Lettice Vaudrey", album="Saltways", track=1))
-    # (A duet says what it is, whoever the record is filed under.)
-    _put(loose / "02 - Spume.flac", T(title="Spume", artist="Peregrine Aske Duet with Lettice Vaudrey", album="Saltways", track=2))
+    # (A duet says what it is, whoever the record is filed under. Other
+    # people: the library that has these two apart reads "Peregrine Aske
+    # with Lettice Vaudrey" as the two of them, see test_scanner_joined_names.)
+    _put(loose / "02 - Spume.flac", T(title="Spume", artist="Ottilie Penrice Duet with Casimir Trewin", album="Saltways", track=2))
     # A record that is someone else's.
     other = library / "Melisande Croft" / "Foreshore (2013)"
     _put(other / "01 - Wrack.flac", T(title="Wrack", artist="Gorse and the Whinchats", albumartist="Melisande Croft", album="Foreshore", track=1))
@@ -630,7 +676,7 @@ def test_a_name_that_joins_two_is_left_whole_where_nothing_says_whose_record_it_
     rows = _rows(db_session_factory, library)
     assert rows[os.path.join("Gorse and the Whinchats", "Heathland (2010)", "01 - Furze.flac")]["credits"] == ["Gorse and the Whinchats"]
     assert rows[os.path.join("Peregrine Aske with Lettice Vaudrey", "Saltways (2012)", "01 - Brine.flac")]["credits"] == ["Peregrine Aske with Lettice Vaudrey"]
-    assert rows[os.path.join("Peregrine Aske with Lettice Vaudrey", "Saltways (2012)", "02 - Spume.flac")]["credits"] == ["Peregrine Aske", "Lettice Vaudrey"]
+    assert rows[os.path.join("Peregrine Aske with Lettice Vaudrey", "Saltways (2012)", "02 - Spume.flac")]["credits"] == ["Ottilie Penrice", "Casimir Trewin"]
     assert rows[os.path.join("Melisande Croft", "Foreshore (2013)", "01 - Wrack.flac")]["credits"] == ["Gorse and the Whinchats"]
 
 
@@ -845,6 +891,49 @@ def test_who_a_song_is_sung_with_is_a_credit_where_the_library_has_them(tmp_path
         db.close()
     _scan(library, monkeypatch)
     assert _rows(db_session_factory, library)[os.path.join("Cuthbert Nane", "Causeway (2019)", "01 - Tide 1.flac")]["credits"] == ["Cuthbert Nane"]
+
+
+def test_who_a_song_is_sung_with_in_the_language_its_title_is_written_in(tmp_path, monkeypatch, db_session_factory):
+    library = tmp_path / "library"
+    own = library / "Evaristo Quintanar" / "Marea Baja (2018)"
+    titles = [
+        ("Orilla (con Remedios Ibarra)", ["Remedios Ibarra"]),  # Spanish, Italian
+        ("Rivage (avec Remedios Ibarra)", ["Remedios Ibarra"]),  # French
+        ("Ufer [mit Remedios Ibarra & Anselmo Duarte]", ["Remedios Ibarra", "Anselmo Duarte"]),  # German
+        ("Margem (com Anselmo Duarte)", ["Anselmo Duarte"]),  # Portuguese; known by the title before
+        ("Praia (part. Remedios Ibarra)", ["Remedios Ibarra"]),
+        ("Duna (a d\u00fao con Cipriano Olmedo)", ["Cipriano Olmedo"]),  # a duet says so itself
+        ("Dune (en duo avec Leocadia Ferrand)", ["Leocadia Ferrand"]),
+        # Songs' names, in the same words.
+        ("Calma (Con Calma)", []),
+        ("Nacht (Mit Dir)", []),
+        ("Noite (Com Voc\u00ea)", []),
+        ("Nuit (Avec Toi)", []),
+        ("Serie (Part. 2)", []),
+        ("Onda (Com Truise Remix)", []),
+        # Not a bracket that opens with the word.
+        ("Falcon (Live in Concord)", []),
+    ]
+    for number, (title, _) in enumerate(titles, start=1):
+        _put(own / f"{number:02d} - Pista {number}.flac", T(title=title, artist="Evaristo Quintanar", album="Marea Baja", track=number))
+    _put(library / "Remedios Ibarra" / "Pleamar (2015)" / "01 - Resaca.flac", T(title="Resaca", artist="Remedios Ibarra", album="Pleamar", track=1))
+
+    _scan(library, monkeypatch)
+    rows = _rows(db_session_factory, library)
+    for number, (title, guests) in enumerate(titles, start=1):
+        row = rows[os.path.join("Evaristo Quintanar", "Marea Baja (2018)", f"{number:02d} - Pista {number}.flac")]
+        assert row["credits"] == ["Evaristo Quintanar"] + guests, title
+        assert row["title"] == title
+
+
+def test_a_name_joined_by_another_language_s_and_is_left_as_it_is_written():
+    # "y", "e", "et" and "und" join the two halves of a duo's name, and
+    # stand inside one artist's name, far more often than they join two
+    # artists: no list is cut at them.
+    for written in ["Remedios y Anselmo", "Toro y Luna", "Bruna e Matteo", "Colette et Bastien", "Wiebke und Torben"]:
+        assert split_guest_names(written) == [written]
+        assert normalize_artist_list(written) == [written]
+        assert title_guests(f"Orilla (feat. {written})") == [written]
 
 
 def test_a_song_gains_who_it_is_sung_with_when_they_arrive(tmp_path, monkeypatch, db_session_factory):
